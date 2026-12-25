@@ -25,7 +25,9 @@ Der erste Start nach der Installation kann länger dauern als sonst. Falls sich 
 | Preset | Für wen | Worauf du verzichtest |
 | --- | --- | --- |
 | **Normal** | Die meisten PCs. Deutlich mehr FPS, das Spiel sieht weiterhin nach Deadlock aus. | Schatten, Nebel, Bloom, Umgebungsverdeckung, Gras und Kleinkram, Stoff- und Haarsimulation, die meisten Glow-Effekte. Texturen sind sichtbar weicher. |
-| **Extreme** | Schwache PCs, die jedes Bild brauchen. | Alles aus Normal, zusätzlich: kein Post-Processing (das Bild wird dunkler und flacher), keine Decals, Low-Poly-Modelle schon auf kurze Distanz, kürzere Sichtweite, deutlich unschärfere Texturen, kein HDR-Framebuffer, keine dynamischen und stationären Lichter. Enthält den [Lichter-Fix](#der-lichter-fix). |
+| **Extreme** | Schwache PCs, die jedes Bild brauchen. | Alles aus Normal, zusätzlich: kein Post-Processing (das Bild wird dunkler und flacher), keine Decals, Low-Poly-Modelle schon auf kurze Distanz, kürzere Sichtweite, deutlich unschärfere Texturen, kein HDR-Framebuffer. |
+
+Beide Presets enthalten den [Lichter-Fix](#der-lichter-fix).
 
 Wie viel du gewinnst, hängt davon ab, was deinen PC bremst. Die Presets nehmen vor allem der Grafikkarte Arbeit ab. Ein PC mit schwacher oder ausgelasteter Grafikkarte gewinnt deshalb am meisten. Ein PC mit starker Grafikkarte bei niedriger Auflösung hängt am Prozessor und gewinnt wenig. PatronFPS wurde bisher nicht gebenchmarkt.
 
@@ -87,7 +89,7 @@ Dieselben Parameter funktionieren auch ohne Download:
 | `-Status` | Zeigt Spielordner, gefundene Dateien und das installierte Preset. |
 | `-GamePath <Ordner>` | Deadlock-Ordner, falls er nicht automatisch gefunden wird. |
 | `-SteamPath <Ordner>` | Steam-Ordner, falls er nicht in der Registry steht. |
-| `-NoLightFix` | Den Lichter-Fix nicht bauen. Die Textur-Unschärfe wird dann auf 4 begrenzt. |
+| `-NoLightFix` | Den Lichter-Fix nicht bauen. Die Textur-Unschärfe bleibt dann aus. |
 | `-Force` | Überspringt die Prüfung, ob Deadlock geschlossen ist. |
 | `-Fov <Wert>` | Sichtfeld: `default`, `80` bis `100` (Grad, Näherung) oder ein `r_aspectratio`-Wert von `1.0` bis `4.0`. Ohne Angabe bleibt die letzte Wahl erhalten. |
 
@@ -115,16 +117,16 @@ Vor jeder Änderung werden beide Dateien nach `%LOCALAPPDATA%\PatronFPS\backups\
 
 ### Der Lichter-Fix
 
-Extreme macht Texturen unschärfer, als das Spiel es vorsieht (`r_texture_stream_mip_bias` 6). Bei jedem Wert über 4 funktionieren die Lichter an Sinner's Sacrifice nicht mehr, weil auch die kleine Textur unscharf wird, die sie steuert.
+Beide Presets machen Texturen unschärfer (`r_texture_stream_mip_bias` 4 bei Normal, 6 bei Extreme). Dadurch können die Lichter an Sinner's Sacrifice verschwinden, weil auch die kleine Textur unscharf wird, die sie steuert. Das wurde schon bei 4 gemeldet, deshalb wird der Fix für jedes Preset gebaut, das Texturen unschärfer macht.
 
-Für ein solches Preset baut der Installer einen Fix **auf deinem PC, aus deinen eigenen Spieldateien**. Es wird nichts heruntergeladen, und das Repository enthält keine Spiel-Assets:
+Der Installer baut den Fix **auf deinem PC, aus deinen eigenen Spieldateien**. Es wird nichts heruntergeladen, und das Repository enthält keine Spiel-Assets:
 
 1. Er liest die Lichter-Textur aus dem `pak01`-Archiv des Spiels und prüft sie gegen die Prüfsumme des Archivs.
 2. Er ändert zwei Dinge an dieser Datei: Das „no LOD"-Flag wird gesetzt, und nur die größte Mip-Stufe bleibt erhalten. Die Engine verwendet für diese eine Textur dann immer das Bild in voller Größe.
 3. Er schreibt das Ergebnis als kleines VPK (rund 0,5 MB) in die erste freie `game\citadel\addons\pakNN_dir.vpk`, zusammen mit einer Textnotiz, die erklärt, was es ist.
 4. Er trägt den Suchpfad `citadel/addons` in die `gameinfo.gi` ein, sofern das nicht schon ein Mod-Manager getan hat.
 
-Weil der Fix bei jeder Installation aus den aktuellen Spieldateien neu gebaut wird, passt er zu deiner Spielversion. Lässt sich die Textur nicht finden oder lesen, wird kein Fix gebaut und der Installer verwendet stattdessen die Textur-Unschärfe 4, die keinen braucht. Beim Wechsel auf Normal oder bei der Deinstallation wird das VPK wieder gelöscht; andere Mods in `addons` werden nie angefasst.
+Weil der Fix bei jeder Installation aus den aktuellen Spieldateien neu gebaut wird, passt er zu deiner Spielversion. Lässt sich die Textur nicht finden oder lesen, wird kein Fix gebaut und der Installer lässt die Textur-Unschärfe stattdessen aus (0), die keinen braucht. Bei der Deinstallation wird das VPK wieder gelöscht; andere Mods in `addons` werden nie angefasst.
 
 ## Presets anpassen
 

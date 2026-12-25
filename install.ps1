@@ -44,10 +44,10 @@
     Branch or tag to download presets from (default: main).
 
 .PARAMETER NoLightFix
-    Do not build the light fix (see below). Texture blur is then limited to 4.
+    Do not build the light fix (see below). Texture blur is then left off.
 
-    A preset that sets r_texture_stream_mip_bias above 4 breaks the lights on
-    Sinner's Sacrifice. For such a preset the installer builds a small VPK in
+    A preset that blurs textures (r_texture_stream_mip_bias above 0) can break
+    the lights on Sinner's Sacrifice. For such a preset the installer builds a small VPK in
     game\citadel\addons from your own game files: the light texture with the
     "no LOD" flag set and only its largest mip level, so the blur setting no
     longer applies to it. Nothing is downloaded for this.
@@ -99,7 +99,7 @@ param(
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-$script:PfpsVersion    = '1.1.0'
+$script:PfpsVersion    = '1.1.1'
 $script:PfpsRepo       = 'kschnieders/PatronFPS'
 $script:PfpsAppId      = '1422450'
 $script:PfpsPresets    = @('normal', 'extreme')
@@ -114,7 +114,7 @@ $script:PfpsVideoRx    = New-Object System.Text.RegularExpressions.Regex('^(\s*)
 
 # Light fix (see Get-Help: -NoLightFix)
 $script:PfpsMipBiasKey     = 'setting.r_texture_stream_mip_bias'
-$script:PfpsMipBiasSafe    = 4
+$script:PfpsMipBiasSafe    = 0     # the game's own value; 4 was reported to lose the lights already
 $script:PfpsLightDir       = 'models/props_gameplay/sinners_sacrifice_vault/materials'
 $script:PfpsLightNameRx    = '^lights_multimode_sequencer_emmisive_mask_[a-z0-9_]+$'
 $script:PfpsLightMarker    = 'patronfps_lightfix'
@@ -1050,7 +1050,7 @@ function New-PfpsLightFix {
         '',
         'Built on this PC by the PatronFPS installer from your own Deadlock files.',
         'It keeps the lights on Sinner''s Sacrifice working when textures are blurred',
-        'with r_texture_stream_mip_bias above 4.',
+        'with r_texture_stream_mip_bias.',
         '',
         'Contents: the texture(s) below, copied from pak01 with two changes - the',
         '"no LOD" flag is set and only the largest mip level is kept.',
@@ -1313,8 +1313,8 @@ function Install-PfpsPreset {
     if ($applied -eq 0) { throw 'None of the preset values could be placed in gameinfo.gi. Nothing was changed.' }
     $giLines = $patched.Lines
 
-    # Light fix: needed only when the preset blurs textures beyond the safe value.
-    # If it cannot be built, the blur is limited instead of leaving the lights broken.
+    # Light fix: needed as soon as the preset blurs textures at all.
+    # If it cannot be built, the blur is left off instead of leaving the lights broken.
     $settings = $preset.Settings
     $lightFix = $null
     $bias = 0.0
@@ -1338,7 +1338,7 @@ function Install-PfpsPreset {
                     if ($_.Key -ieq $script:PfpsMipBiasKey) { [pscustomobject]@{ Key = $_.Key; Value = $safe } } else { $_ }
                 })
             Write-PfpsWarn "No light fix ($reason)."
-            Write-PfpsWarn "Texture blur is limited to $safe instead of $($biasEntry.Value) so the Sinner's Sacrifice lights keep working."
+            Write-PfpsWarn "Texture blur is set to $safe instead of $($biasEntry.Value) so the Sinner's Sacrifice lights keep working."
         }
     }
 

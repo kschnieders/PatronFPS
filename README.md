@@ -25,7 +25,9 @@ The first start after installing can take longer than usual. If the game closes 
 | Preset | For whom | What you give up |
 | --- | --- | --- |
 | **Normal** | Most PCs. A large FPS gain while the game still looks like Deadlock. | Shadows, fog, bloom, ambient occlusion, grass and clutter, cloth and hair simulation, most glow effects. Textures are noticeably softer. |
-| **Extreme** | Weak PCs that need every frame. | Everything from Normal, plus: no post-processing (the image gets darker and flatter), no decals, low-poly models at short range, shorter view distance, much blurrier textures, no HDR frame buffer, no dynamic or stationary lights. Includes the [light fix](#the-light-fix). |
+| **Extreme** | Weak PCs that need every frame. | Everything from Normal, plus: no post-processing (the image gets darker and flatter), no decals, low-poly models at short range, shorter view distance, much blurrier textures, no HDR frame buffer. |
+
+Both presets include the [light fix](#the-light-fix).
 
 How much you gain depends on what limits your PC. The presets mostly take work off the graphics card, so a PC with a weak or busy graphics card gains the most. A PC with a strong graphics card at a low resolution is limited by its processor and gains little. PatronFPS has not been benchmarked yet.
 
@@ -87,7 +89,7 @@ The same parameters work without downloading anything:
 | `-Status` | Show the game folder, the files found and the installed preset. |
 | `-GamePath <folder>` | Deadlock folder, if it is not found automatically. |
 | `-SteamPath <folder>` | Steam folder, if it is not found in the registry. |
-| `-NoLightFix` | Do not build the light fix. Texture blur is then limited to 4. |
+| `-NoLightFix` | Do not build the light fix. Texture blur is then left off. |
 | `-Force` | Skip the check that Deadlock is closed. |
 | `-Fov <value>` | Field of view: `default`, `80` to `100` (degrees, approximate) or a raw `r_aspectratio` from `1.0` to `4.0`. Without it the last choice is kept. |
 
@@ -115,16 +117,16 @@ Before each change, both files are copied to `%LOCALAPPDATA%\PatronFPS\backups\<
 
 ### The light fix
 
-Extreme blurs textures more than the game is built for (`r_texture_stream_mip_bias` 6). At any value above 4 the lights on Sinner's Sacrifice stop working, because the small texture that controls them is blurred as well.
+Both presets blur textures (`r_texture_stream_mip_bias` 4 for Normal, 6 for Extreme). That can make the lights on Sinner's Sacrifice disappear, because the small texture that controls them is blurred as well. It was reported at 4 already, so the fix is built for every preset that blurs textures.
 
-For such a preset the installer builds a fix **on your PC, from your own game files**. Nothing is downloaded and the repository contains no game assets:
+The installer builds a fix **on your PC, from your own game files**. Nothing is downloaded and the repository contains no game assets:
 
 1. It reads the light texture from the game's `pak01` archive and checks it against the archive's checksum.
 2. It changes two things in that file: the "no LOD" flag is set, and only the largest mip level is kept. The engine then always uses the full-size image for this one texture.
 3. It writes the result as a small VPK (about 0.5 MB) to the first free `game\citadel\addons\pakNN_dir.vpk`, together with a text note that says what it is.
 4. It adds the `citadel/addons` search path to `gameinfo.gi`, unless a mod manager already did.
 
-Because the fix is rebuilt from the current game files on every install, it matches your game version. If the texture cannot be found or read, no fix is built and the installer uses a texture blur of 4 instead, which needs none. Switching to Normal or uninstalling deletes the VPK again; other mods in `addons` are never touched.
+Because the fix is rebuilt from the current game files on every install, it matches your game version. If the texture cannot be found or read, no fix is built and the installer leaves texture blur off (0) instead, which needs none. Uninstalling deletes the VPK again; other mods in `addons` are never touched.
 
 ## Changing the presets
 

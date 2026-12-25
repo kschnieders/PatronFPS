@@ -311,8 +311,8 @@ function Test-Scenario {
         [void](Invoke-Installer -Preset $preset)
         Assert-True ((Get-Bytes $script:gi) -eq $before) "$preset - installing twice gives the same file"
 
-        # The light fix belongs to presets that blur textures beyond 4 (extreme), and only to those.
-        $needsFix = ([double](Get-PresetPairs $preset 'video.cfg')['setting.r_texture_stream_mip_bias'] -gt 4)
+        # The light fix belongs to every preset that blurs textures at all.
+        $needsFix = ([double](Get-PresetPairs $preset 'video.cfg')['setting.r_texture_stream_mip_bias'] -gt 0)
         $vpks = Get-AddonVpks
         $mounted = [bool]((Get-ActiveValues $script:gi)['game'] -contains 'citadel/addons')
         if ($needsFix) {
@@ -334,7 +334,7 @@ function Test-Scenario {
     Assert-True ([System.BitConverter]::ToUInt16($tb, 30) -eq 8 -and $tb[55] -eq 1 -and $tb[54] -eq 27 -and [System.BitConverter]::ToUInt16($tb, 48) -eq 16) 'light fix: NO_LOD flag set, one mip, rest of the header unchanged'
 
     [void](Invoke-Installer -Preset normal)
-    Assert-True ((Get-AddonVpks).Count -eq 0 -and -not ((Get-ActiveValues $script:gi)['game'] -contains 'citadel/addons')) 'switching back to normal removes the light fix again'
+    Assert-True ((Get-AddonVpks).Count -eq 1 -and ((Get-ActiveValues $script:gi)['game'] -contains 'citadel/addons')) 'switching back to normal keeps exactly one light fix'
     [void](Invoke-Installer -Preset extreme)
 
     Assert-True (Invoke-Installer -Uninstall) 'uninstall succeeds'
@@ -399,16 +399,16 @@ try {
     Write-Host '== light fix cannot be built ==' -ForegroundColor Cyan
     New-FakeSteam 'nopak' ($crlf + "`r`n") ($videoCrlf + "`r`n") -NoPak
     Assert-True (Invoke-Installer -Preset extreme) 'extreme still installs without pak01'
-    Assert-True ((Get-ActiveValues $script:video)['setting.r_texture_stream_mip_bias'][0] -eq '4' -and (Get-AddonVpks).Count -eq 0) 'texture blur falls back to 4, no VPK'
+    Assert-True ((Get-ActiveValues $script:video)['setting.r_texture_stream_mip_bias'][0] -eq '0' -and (Get-AddonVpks).Count -eq 0) 'texture blur falls back to 0, no VPK'
     Assert-True (-not ((Get-ActiveValues $script:gi)['game'] -contains 'citadel/addons')) 'no addons search path without a light fix'
     New-FakeSteam 'optout' ($crlf + "`r`n") ($videoCrlf + "`r`n")
     [void](Invoke-Installer -Preset extreme -NoLightFix)
-    Assert-True ((Get-ActiveValues $script:video)['setting.r_texture_stream_mip_bias'][0] -eq '4' -and (Get-AddonVpks).Count -eq 0) '-NoLightFix: blur 4, no VPK'
+    Assert-True ((Get-ActiveValues $script:video)['setting.r_texture_stream_mip_bias'][0] -eq '0' -and (Get-AddonVpks).Count -eq 0) '-NoLightFix: blur 0, no VPK'
     New-FakeSteam 'badtex' ($crlf + "`r`n") ($videoCrlf + "`r`n")
     $part = Join-Path (Split-Path -Parent $script:gi) 'pak01_000.vpk'
     $pb = [System.IO.File]::ReadAllBytes($part); $pb[100] = $pb[100] -bxor 0xFF; [System.IO.File]::WriteAllBytes($part, $pb)
     [void](Invoke-Installer -Preset extreme)
-    Assert-True ((Get-ActiveValues $script:video)['setting.r_texture_stream_mip_bias'][0] -eq '4' -and (Get-AddonVpks).Count -eq 0) 'damaged game archive: checksum mismatch detected, blur 4, no VPK'
+    Assert-True ((Get-ActiveValues $script:video)['setting.r_texture_stream_mip_bias'][0] -eq '0' -and (Get-AddonVpks).Count -eq 0) 'damaged game archive: checksum mismatch detected, blur 0, no VPK'
 
     Write-Host ''
     Write-Host '== game update between install and uninstall ==' -ForegroundColor Cyan
