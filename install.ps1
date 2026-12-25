@@ -72,8 +72,21 @@
 .EXAMPLE
     .\install.ps1 -Preset extreme
 
+.PARAMETER Save
+    Saves the current setup under this name: gameinfo.gi, every video.txt and
+    the files in game\citadel\addons go into one zip file in
+    %LOCALAPPDATA%\PatronFPS\saves. Changes nothing in the game.
+
+.PARAMETER Load
+    Brings back a saved setup, given by its name or by the path of the zip file.
+    A backup of the current files is made first. Addon files that are not part
+    of the saved setup are left alone.
+
 .EXAMPLE
     .\install.ps1 -Preset normal -Fov 100
+
+.EXAMPLE
+    .\install.ps1 -Save "my favourite"
 
 .EXAMPLE
     .\install.ps1 -Uninstall
@@ -93,13 +106,15 @@ param(
     [string]$Ref = 'main',
     [switch]$NoLightFix,
     [switch]$Force,
-    [string]$Fov
+    [string]$Fov,
+    [string]$Save,
+    [string]$Load
 )
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-$script:PfpsVersion    = '1.1.1'
+$script:PfpsVersion    = '1.2.0'
 $script:PfpsRepo       = 'kschnieders/PatronFPS'
 $script:PfpsAppId      = '1422450'
 $script:PfpsPresets    = @('normal', 'extreme')
@@ -1410,6 +1425,8 @@ function Install-PfpsPreset {
             installedAt = (Get-Date).ToString('s')
             gameInfo    = $Game.GameInfo
             baseline    = $baseline
+            loadedGameInfo = $(if ($state -and $state.installed) { [string]$state.loadedGameInfo } else { '' })
+            addons      = $(if ($state -and $state.installed -and $state.addons) { , @($state.addons) } else { , @() })
             video       = $videoState.ToArray()
         })
 
@@ -1444,7 +1461,18 @@ function Uninstall-Pfps {
     else {
         $giText = Get-PfpsFileText $Game.GameInfo
         $clean = Remove-PfpsMarkers $giText.Split("`n")
-        if ($clean.Touched -gt 0) {
+        # A loaded setup may have brought a gameinfo.gi that PatronFPS did not make.
+        # As long as that file is still in place, the own file from the backup goes back.
+        $ownFile = ''
+        if ($state -and $state.loadedGameInfo -and $state.baseline -and (Get-PfpsTextId ($clean.Lines -join "`n")) -eq [string]$state.loadedGameInfo) {
+            $ownFile = Join-Path ([string]$state.baseline) 'gameinfo.gi'
+            if (-not (Test-Path -LiteralPath $ownFile -PathType Leaf)) { $ownFile = '' }
+        }
+        if ($ownFile) {
+            Set-PfpsFileText $Game.GameInfo (Get-PfpsFileText $ownFile)
+            Write-PfpsDone 'gameinfo.gi' 'your own file from before the setup was loaded is back'
+        }
+        elseif ($clean.Touched -gt 0) {
             Set-PfpsFileText $Game.GameInfo ($clean.Lines -join "`n")
             Write-PfpsDone 'gameinfo.gi' "$($clean.Touched) PatronFPS lines removed or restored"
         }
@@ -1476,7 +1504,10 @@ function Uninstall-Pfps {
     }
 
     if ($state) {
+        Remove-PfpsLoadedAddons $state $Game $DataDir
         $state.installed = $false
+        $state | Add-Member -NotePropertyName loadedGameInfo -NotePropertyValue '' -Force
+        $state | Add-Member -NotePropertyName addons -NotePropertyValue @() -Force
         Set-PfpsState $DataDir $state
     }
     Write-Host ''
@@ -1486,9 +1517,12 @@ function Uninstall-Pfps {
 }
 
 function Show-PfpsStatus {
-    param($Game, [string]$DataDir, $Installed, [bool]$Detailed, [bool]$Stale)
+    param($Game, [string]$DataDir, $Installed, [bool]$Detailed, [bool]$Stale, [bool]$Custom)
     Write-PfpsRow 'Game' $Game.Root
-    if ($Stale) {
+    if ($Custom -and -not $Installed) {
+        Write-PfpsRow 'Installed' 'a loaded setup without a PatronFPS preset - Uninstall puts your own files back' 'Green'
+    }
+    elseif ($Stale) {
         # Steam's file check and game updates put the original gameinfo.gi back,
         # but they never touch video.txt.
         Write-PfpsRow 'Installed' 'partly - gameinfo.gi was reset by Steam, video.txt still has the PatronFPS values' 'Yellow'
@@ -1510,7 +1544,573 @@ function Show-PfpsStatus {
         foreach ($v in $Game.VideoFiles) { Write-PfpsRow 'video.txt' $v }
         foreach ($f in @(Get-PfpsLightFixFiles $Game.Citadel)) { Write-PfpsRow 'Light fix' $f }
         Write-PfpsRow 'Backups' (Join-Path $DataDir 'backups')
+        Write-PfpsRow 'Saved setups' "$(@(Get-PfpsSaves $DataDir).Count) in $(Get-PfpsSavesDir $DataDir)"
     }
+}
+
+# ---------------------------------------------------------------------------
+# Saved setups (zip files in %LOCALAPPDATA%\PatronFPS\saves)
+# ---------------------------------------------------------------------------
+function Get-PfpsSavesDir { param([string]$DataDir) return (Join-Path $DataDir 'saves') }
+
+function Get-PfpsSaves {
+    # The saved setups, newest first.
+    param([string]$DataDir)
+    $dir = Get-PfpsSavesDir $DataDir
+    if (-not (Test-Path -LiteralPath $dir)) { return @() }
+    return @(Get-ChildItem -LiteralPath $dir -Filter '*.zip' | Where-Object { -not $_.PSIsContainer } | Sort-Object LastWriteTime -Descending)
+}
+
+function ConvertTo-PfpsSaveName {
+    # A name that is safe to use as a file name.
+    param([string]$Name)
+    $n = ("$Name".Trim() -replace '(?i)\.zip$', '') -replace '[^\p{L}\p{Nd} _.\-]', '_'
+    $n = $n.Trim(' ', '.')
+    if ($n.Length -gt 60) { $n = $n.Substring(0, 60).Trim(' ', '.') }
+    return $n
+}
+
+function Get-PfpsBuildId {
+    # Steam's build number of the installed game, or '' when it cannot be read.
+    param($Game)
+    try {
+        $steamApps = Split-Path -Parent (Split-Path -Parent $Game.Root)
+        $acf = Join-Path $steamApps "appmanifest_$($script:PfpsAppId).acf"
+        if (Test-Path -LiteralPath $acf -PathType Leaf) {
+            $m = [regex]::Match([System.IO.File]::ReadAllText($acf), '"buildid"\s+"(\d+)"')
+            if ($m.Success) { return $m.Groups[1].Value }
+        }
+    }
+    catch { }
+    return ''
+}
+
+function Get-PfpsVideoKind {
+    # 'game' for the copy in game\citadel\cfg, 'userdata' for the one in Steam\userdata.
+    param([string]$Path, $Game)
+    if ($Path.StartsWith([string]$Game.Citadel, [System.StringComparison]::OrdinalIgnoreCase)) { return 'game' }
+    return 'userdata'
+}
+
+function Read-PfpsZipEntry {
+    # The bytes of one zip entry, or $null when the entry does not exist.
+    param($Zip, [string]$Name)
+    $entry = $Zip.GetEntry($Name)
+    if (-not $entry) { return $null }
+    if ($entry.Length -gt 16MB) { throw "$Name is too large." }
+    $in = $entry.Open()
+    try {
+        $ms = New-Object System.IO.MemoryStream
+        $in.CopyTo($ms)
+        return , $ms.ToArray()
+    }
+    finally { $in.Dispose() }
+}
+
+function Add-PfpsZipEntry {
+    # Adds a file from disk ($Path) or from memory ($Bytes) to an open zip.
+    param($Zip, [string]$Name, [string]$Path, [byte[]]$Bytes, [bool]$Fast)
+    $level = [System.IO.Compression.CompressionLevel]::Optimal
+    if ($Fast) { $level = [System.IO.Compression.CompressionLevel]::Fastest }
+    $out = $Zip.CreateEntry($Name, $level).Open()
+    try {
+        if ($Path) {
+            $in = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            try { $in.CopyTo($out) } finally { $in.Dispose() }
+        }
+        else { $out.Write($Bytes, 0, $Bytes.Length) }
+    }
+    finally { $out.Dispose() }
+}
+
+function Get-PfpsSaveInfo {
+    # The manifest of a saved setup. Throws when the file is not one.
+    param([string]$ZipPath)
+    Add-Type -AssemblyName System.IO.Compression
+    $manifest = $null
+    try {
+        $fs = [System.IO.File]::OpenRead($ZipPath)
+        try {
+            $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Read)
+            try {
+                $raw = Read-PfpsZipEntry $zip 'manifest.json'
+                if ($raw) { $manifest = [System.Text.Encoding]::UTF8.GetString($raw) | ConvertFrom-Json }
+            }
+            finally { $zip.Dispose() }
+        }
+        finally { $fs.Dispose() }
+    }
+    catch { $manifest = $null }
+    if (-not $manifest -or [string]$manifest.format -ne 'patronfps-setup') {
+        throw "'$(Split-Path -Leaf $ZipPath)' is not a setup saved by PatronFPS. Nothing was changed."
+    }
+    return $manifest
+}
+
+function Get-PfpsSaveSummary {
+    # One line that says what a saved setup contains.
+    param($Manifest)
+    $parts = New-Object 'System.Collections.Generic.List[string]'
+    $preset = [string]$Manifest.preset
+    if ($preset) {
+        $parts.Add($preset.Substring(0, 1).ToUpperInvariant() + $preset.Substring(1))
+        try { $fov = Resolve-PfpsFov ([string]$Manifest.fov); if ($fov.Aspect) { $parts.Add($fov.Label) } } catch { }
+    }
+    else { $parts.Add('no PatronFPS preset') }
+    $addons = @($Manifest.addons).Count
+    if ($addons -eq 1) { $parts.Add('1 addon file') } elseif ($addons -gt 1) { $parts.Add("$addons addon files") }
+    return "$($parts -join ', ') - saved $([string]$Manifest.created)"
+}
+
+function Resolve-PfpsSave {
+    # Finds a saved setup by name, or takes the path of a zip file.
+    param([string]$NameOrPath, [string]$DataDir)
+    $NameOrPath = "$NameOrPath".Trim().Trim('"').Trim("'").Trim()
+    if ($NameOrPath -match '[\\/]' -or $NameOrPath -match '(?i)\.zip$') {
+        if (Test-Path -LiteralPath $NameOrPath -PathType Leaf) { return (Resolve-Path -LiteralPath $NameOrPath).ProviderPath }
+    }
+    $name = ConvertTo-PfpsSaveName $NameOrPath
+    if ($name) {
+        $file = Join-Path (Get-PfpsSavesDir $DataDir) "$name.zip"
+        if (Test-Path -LiteralPath $file -PathType Leaf) { return $file }
+    }
+    $known = @(Get-PfpsSaves $DataDir | ForEach-Object { $_.BaseName })
+    if ($known.Count -eq 0) { throw "No saved setup '$NameOrPath' was found. Nothing has been saved yet." }
+    throw "No saved setup '$NameOrPath' was found. Available: $($known -join ', ')"
+}
+
+function Get-PfpsTextId {
+    # A short fingerprint of a text.
+    param([string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text)) } finally { $sha.Dispose() }
+    return ([System.BitConverter]::ToString($hash, 0, 8) -replace '-', '').ToLowerInvariant()
+}
+
+function Test-PfpsSameContent {
+    # True when a file on disk and a zip entry hold the same bytes.
+    param([string]$Path, $ZipEntry)
+    if ((Get-Item -LiteralPath $Path).Length -ne $ZipEntry.Length) { return $false }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $a = [System.IO.File]::OpenRead($Path)
+        try { $ha = [System.BitConverter]::ToString($sha.ComputeHash($a)) } finally { $a.Dispose() }
+        $b = $ZipEntry.Open()
+        try { $hb = [System.BitConverter]::ToString($sha.ComputeHash($b)) } finally { $b.Dispose() }
+    }
+    finally { $sha.Dispose() }
+    return ($ha -eq $hb)
+}
+
+function Remove-PfpsLoadedAddons {
+    # Takes the addon files of a loaded setup out again: files it added are
+    # deleted, files it replaced are put back from the backup.
+    param($State, $Game, [string]$DataDir)
+    if (-not $State -or -not $State.addons) { return }
+    $addonDir = Join-Path $Game.Citadel 'addons'
+    $removed = 0
+    $restored = 0
+    foreach ($a in @($State.addons)) {
+        $n = [string]$a.name
+        if (-not $n -or $n.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) { continue }
+        $target = Join-Path $addonDir $n
+        if ($a.had) {
+            if (-not $a.backup) { continue }
+            $copy = Join-Path (Join-Path (Join-Path (Join-Path $DataDir 'backups') (Split-Path -Leaf ([string]$a.backup))) 'addons') $n
+            if (Test-Path -LiteralPath $copy -PathType Leaf) { Copy-Item -LiteralPath $copy -Destination $target -Force; $restored++ }
+        }
+        elseif (Test-Path -LiteralPath $target -PathType Leaf) { Remove-Item -LiteralPath $target -Force; $removed++ }
+    }
+    if ($removed + $restored -gt 0) { Write-PfpsDone 'Addons' "$removed file(s) of the loaded setup removed, $restored of your own put back" }
+}
+
+function Get-PfpsPathId {
+    # A fingerprint of this PC plus a path. A saved setup uses it to recognise the
+    # files it came from without storing the path itself, which would give away
+    # the user name and the Steam account number when the zip is passed on.
+    param([string]$Path)
+    return (Get-PfpsTextId ("$env:COMPUTERNAME|$Path").ToLowerInvariant())
+}
+
+# video.txt settings that describe one PC's screen and graphics card. They are
+# kept as they are when a setup from another PC or Steam account is loaded.
+$script:PfpsPersonalVideo = @(
+    'defaultres', 'defaultresheight', 'recommendedheight', 'refreshrate_numerator', 'refreshrate_denominator',
+    'fullscreen', 'coop_fullscreen', 'nowindowborder', 'fullscreen_min_on_focus_loss', 'monitor_index', 'high_dpi',
+    'aspectratiomode', 'mat_vsync', 'r_low_latency', 'fps_max', 'r_fullscreen_gamma', 'mat_viewportscale',
+    'r_citadel_antialiasing', 'r_citadel_upscaling', 'r_citadel_dlss_settings_mode', 'r_dlss_preset',
+    'r_citadel_fsr_rcas_sharpness', 'r_citadel_fsr2_sharpness'
+)
+
+function Get-PfpsSharedVideoSettings {
+    # The quality settings of a video.txt: every "setting." line except the personal ones.
+    param([string]$Text)
+    $list = New-Object 'System.Collections.Generic.List[object]'
+    foreach ($line in $Text.Split("`n")) {
+        $m = $script:PfpsVideoRx.Match($line.TrimEnd("`r"))
+        if (-not $m.Success) { continue }
+        $name = [regex]::Match($m.Groups[2].Value, '^setting\.([A-Za-z0-9_.]+)$')
+        if (-not $name.Success) { continue }
+        if ($script:PfpsPersonalVideo -contains $name.Groups[1].Value.ToLowerInvariant()) { continue }
+        $list.Add([pscustomobject]@{ Key = $m.Groups[2].Value; Value = $m.Groups[4].Value })
+    }
+    return $list.ToArray()
+}
+
+function Save-PfpsSetup {
+    # Packs gameinfo.gi, every video.txt and the addons folder into one zip file,
+    # together with what the uninstaller needs to know about them. The zip holds
+    # no paths, so it can be passed on to someone else.
+    param([string]$Name, $Game, [string]$DataDir)
+    Add-Type -AssemblyName System.IO.Compression
+    $installed = Get-PfpsInstalled (Get-PfpsFileText $Game.GameInfo)
+    $preset = ''
+    $fov = 'default'
+    if ($installed -and ($script:PfpsPresets -contains $installed.Preset)) { $preset = $installed.Preset; $fov = $installed.Fov }
+
+    $name = ConvertTo-PfpsSaveName $Name
+    if (-not $name) {
+        $label = 'setup'
+        if ($preset) { $label = $preset }
+        if ($fov -ne 'default') { $label = "$label-fov$fov" }
+        $name = "$label-$(Get-Date -Format 'yyyyMMdd-HHmm')"
+    }
+    $dir = Get-PfpsSavesDir $DataDir
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $final = $name
+    $n = 2
+    while (Test-Path -LiteralPath (Join-Path $dir "$final.zip")) { $final = "$name-$n"; $n++ }
+    $target = Join-Path $dir "$final.zip"
+
+    $videoFiles = New-Object 'System.Collections.Generic.List[object]'     # stays on this PC
+    $videos = New-Object 'System.Collections.Generic.List[object]'         # goes into the zip
+    $i = 1
+    foreach ($v in $Game.VideoFiles) {
+        $videoFiles.Add([pscustomobject]@{ Entry = "video-$i.txt"; Path = $v })
+        $videos.Add([pscustomobject]@{ entry = "video-$i.txt"; kind = (Get-PfpsVideoKind $v $Game); id = (Get-PfpsPathId $v) })
+        $i++
+    }
+    $addonDir = Join-Path $Game.Citadel 'addons'
+    $addonFiles = @()
+    if (Test-Path -LiteralPath $addonDir) {
+        $addonFiles = @(Get-ChildItem -LiteralPath $addonDir | Where-Object { -not $_.PSIsContainer -and $_.Name -notlike '*.patronfps.tmp' })
+    }
+    $fixNames = @(Get-PfpsLightFixFiles $Game.Citadel | ForEach-Object { Split-Path -Leaf $_ })
+    $addons = New-Object 'System.Collections.Generic.List[object]'
+    $addonBytes = [long]0
+    foreach ($f in $addonFiles) {
+        $addons.Add([pscustomobject]@{ name = $f.Name; size = $f.Length; lightFix = [bool]($fixNames -contains $f.Name) })
+        $addonBytes += $f.Length
+    }
+
+    # The uninstall information, with file paths replaced by the zip entry names.
+    $state = Get-PfpsState $DataDir
+    $savedState = $null
+    if ($state) {
+        $undo = New-Object 'System.Collections.Generic.List[object]'
+        foreach ($entry in @($state.video)) {
+            foreach ($v in $videoFiles) {
+                if ($v.Path -ieq [string]$entry.path) { $undo.Add([pscustomobject]@{ entry = $v.Entry; undo = @($entry.undo) }) }
+            }
+        }
+        $baselineName = ''
+        if ($state.baseline) { $baselineName = Split-Path -Leaf ([string]$state.baseline) }
+        $savedAddons = @()
+        if ($state.addons) { $savedAddons = @($state.addons) }
+        $savedState = [pscustomobject]@{
+            addons         = $savedAddons
+            installed      = [bool]$state.installed
+            preset         = [string]$state.preset
+            fov            = [string]$state.fov
+            version        = [string]$state.version
+            installedAt    = [string]$state.installedAt
+            baseline       = $baselineName
+            loadedGameInfo = [string]$state.loadedGameInfo
+            video          = $undo.ToArray()
+        }
+    }
+
+    $manifest = [pscustomobject]@{
+        format        = 'patronfps-setup'
+        formatVersion = 2
+        name          = $final
+        created       = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+        version       = $script:PfpsVersion
+        buildId       = (Get-PfpsBuildId $Game)
+        preset        = $preset
+        fov           = $fov
+        gameInfoId    = (Get-PfpsPathId $Game.GameInfo)
+        video         = $videos.ToArray()
+        addons        = $addons.ToArray()
+        state         = $savedState
+    }
+
+    $tmp = "$target.tmp"
+    try {
+        $fs = [System.IO.File]::Create($tmp)
+        try {
+            $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Create)
+            try {
+                Add-PfpsZipEntry $zip 'manifest.json' '' ([System.Text.Encoding]::UTF8.GetBytes(($manifest | ConvertTo-Json -Depth 8))) $false
+                Add-PfpsZipEntry $zip 'gameinfo.gi' $Game.GameInfo $null $false
+                foreach ($v in $videoFiles) { Add-PfpsZipEntry $zip $v.Entry $v.Path $null $false }
+                foreach ($f in $addonFiles) { Add-PfpsZipEntry $zip "addons/$($f.Name)" $f.FullName $null $true }
+            }
+            finally { $zip.Dispose() }
+        }
+        finally { $fs.Dispose() }
+        Move-Item -LiteralPath $tmp -Destination $target -Force
+    }
+    catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        throw "The setup could not be saved: $($_.Exception.Message)"
+    }
+
+    $what = "gameinfo.gi, $($videos.Count) video.txt"
+    if ($addons.Count -gt 0) { $what = "$what, $($addons.Count) addon file(s) with $([Math]::Round($addonBytes / 1MB, 1)) MB" }
+    Write-PfpsDone 'Saved' "$final - $what"
+    Write-PfpsRow 'File' $target
+    Write-Host ''
+    Write-PfpsInfo 'To bring it back: run the installer and choose "Load setup".'
+    Write-PfpsInfo 'To share it: send this file. The other person chooses "Load setup", then "From a file".'
+}
+
+function Restore-PfpsSetup {
+    # Puts a saved setup back: gameinfo.gi, video.txt, the saved addon files and
+    # the uninstall information.
+    #
+    # A setup from this PC is restored exactly. A setup from another PC or Steam
+    # account keeps this PC's screen and graphics card settings and only takes
+    # over the quality settings; the uninstall information is then worked out
+    # for this PC. Files are only ever written to this PC's own game folders,
+    # never to a path taken from the zip.
+    param([string]$ZipPath, $Game, [string]$DataDir)
+    Add-Type -AssemblyName System.IO.Compression
+    $damaged = "The saved setup '$(Split-Path -Leaf $ZipPath)' is damaged. Nothing was changed."
+    $manifest = Get-PfpsSaveInfo $ZipPath
+    if ([string]$manifest.formatVersion -ne '2') {
+        throw "'$(Split-Path -Leaf $ZipPath)' was saved with a different version of PatronFPS and cannot be loaded. Nothing was changed."
+    }
+    $fs = [System.IO.File]::OpenRead($ZipPath)
+    try {
+        $zip = New-Object System.IO.Compression.ZipArchive($fs, [System.IO.Compression.ZipArchiveMode]::Read)
+        try {
+            # --- read and check everything before anything is written ---
+            $giBytes = Read-PfpsZipEntry $zip 'gameinfo.gi'
+            if (-not $giBytes) { throw $damaged }
+            $giText = $script:PfpsEnc.GetString($giBytes)
+            if ($giText -notmatch 'GameInfo' -or $giText -notmatch 'SearchPaths') { throw $damaged }
+
+            $savedVideos = @($manifest.video)
+            $texts = @{}
+            foreach ($v in $savedVideos) {
+                if ([string]$v.entry -notmatch '^video-\d+\.txt$') { throw $damaged }
+                $bytes = Read-PfpsZipEntry $zip ([string]$v.entry)
+                if (-not $bytes) { throw $damaged }
+                $texts[[string]$v.entry] = $script:PfpsEnc.GetString($bytes)
+            }
+
+            # Match every saved video.txt to one of this PC's files: the file it
+            # was saved from first, then one of the same kind.
+            $own = ([string]$manifest.gameInfoId -eq (Get-PfpsPathId $Game.GameInfo))
+            $free = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($f in $Game.VideoFiles) { $free.Add($f) }
+            $targets = @{}
+            $exact = @{}
+            if ($own) {
+                foreach ($v in $savedVideos) {
+                    foreach ($f in $free.ToArray()) {
+                        if ((Get-PfpsPathId $f) -eq [string]$v.id) { $targets[[string]$v.entry] = $f; $exact[[string]$v.entry] = $true; [void]$free.Remove($f); break }
+                    }
+                }
+            }
+            foreach ($v in $savedVideos) {
+                if ($targets.ContainsKey([string]$v.entry)) { continue }
+                foreach ($f in $free.ToArray()) {
+                    if ((Get-PfpsVideoKind $f $Game) -eq [string]$v.kind) { $targets[[string]$v.entry] = $f; [void]$free.Remove($f); break }
+                }
+            }
+            foreach ($v in $savedVideos) { if (-not $exact.ContainsKey([string]$v.entry)) { $own = $false } }
+
+            $addonNames = New-Object 'System.Collections.Generic.List[string]'
+            $fixNames = New-Object 'System.Collections.Generic.List[string]'
+            foreach ($a in @($manifest.addons)) {
+                $n = [string]$a.name
+                if (-not $n -or $n.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0 -or $n.Trim('.', ' ') -ne $n) { throw $damaged }
+                if (-not $zip.GetEntry("addons/$n")) { throw $damaged }
+                $addonNames.Add($n)
+                if ($a.lightFix) { $fixNames.Add($n) }
+            }
+
+            # --- write ---
+            $previous = Get-PfpsState $DataDir
+            $backup = New-PfpsBackup $DataDir $Game.GameInfo $Game.VideoFiles
+            Write-PfpsDone 'Backup' (Format-PfpsPath $backup $Game)
+            if (-not $own) {
+                Write-PfpsDone 'Other PC' 'your resolution, window mode, V-Sync, FPS limit, brightness and upscaling stay as they are'
+            }
+
+            $addonDir = Join-Path $Game.Citadel 'addons'
+            foreach ($f in @(Get-PfpsLightFixFiles $Game.Citadel)) {
+                if ($addonNames -notcontains (Split-Path -Leaf $f)) { Remove-Item -LiteralPath $f -Force }
+            }
+            if ($addonNames.Count -gt 0 -and -not (Test-Path -LiteralPath $addonDir)) { New-Item -ItemType Directory -Path $addonDir -Force | Out-Null }
+            $addonLog = New-Object 'System.Collections.Generic.List[object]'
+            $ownFixes = @(Get-PfpsLightFixFiles $Game.Citadel | ForEach-Object { Split-Path -Leaf $_ })
+            foreach ($n in $addonNames) {
+                $target = Join-Path $addonDir $n
+                # A file of the same name that is already there: leave it if it is the
+                # same file, otherwise keep a copy in the backup before it is replaced.
+                $had = (Test-Path -LiteralPath $target -PathType Leaf) -and ($ownFixes -notcontains $n)
+                $kept = ''
+                if ($had) {
+                    if (Test-PfpsSameContent $target ($zip.GetEntry("addons/$n"))) {
+                        $addonLog.Add([pscustomobject]@{ name = $n; had = $true; backup = '' })
+                        continue
+                    }
+                    $keep = Join-Path $backup 'addons'
+                    if (-not (Test-Path -LiteralPath $keep)) { New-Item -ItemType Directory -Path $keep -Force | Out-Null }
+                    Copy-Item -LiteralPath $target -Destination (Join-Path $keep $n) -Force
+                    $kept = Split-Path -Leaf $backup
+                }
+                $addonLog.Add([pscustomobject]@{ name = $n; had = [bool]$had; backup = $kept })
+                if (-not $own -and $fixNames -contains $n) {
+                    # The light fix is better built from this PC's own game files.
+                    try {
+                        [System.IO.File]::WriteAllBytes($target, (New-PfpsLightFix $Game.Citadel).Bytes)
+                        continue
+                    }
+                    catch { }
+                }
+                $tmp = "$target.patronfps.tmp"
+                $in = $zip.GetEntry("addons/$n").Open()
+                try {
+                    $out = [System.IO.File]::Create($tmp)
+                    try { $in.CopyTo($out) } finally { $out.Dispose() }
+                }
+                finally { $in.Dispose() }
+                Move-Item -LiteralPath $tmp -Destination $target -Force
+            }
+            $others = 0
+            if (Test-Path -LiteralPath $addonDir) {
+                $others = @(Get-ChildItem -LiteralPath $addonDir | Where-Object { -not $_.PSIsContainer -and $addonNames -notcontains $_.Name }).Count
+            }
+            $detail = "$($addonNames.Count) file(s) restored"
+            if ($others -gt 0) { $detail = "$detail, $others other file(s) in the folder left alone" }
+            if ($addonNames.Count -gt 0 -or $others -gt 0) { Write-PfpsDone 'Addons' $detail }
+
+            Set-PfpsFileText $Game.GameInfo $giText
+            Write-PfpsDone 'gameinfo.gi' 'restored'
+
+            # Undo lists this PC already has, in case a preset is installed right now.
+            $previousUndo = @{}
+            if ($previous -and $previous.installed -and $previous.video) {
+                foreach ($pv in @($previous.video)) { $previousUndo[([string]$pv.path).ToLowerInvariant()] = @($pv.undo) }
+            }
+            $savedUndo = @{}
+            if ($manifest.state) { foreach ($sv in @($manifest.state.video)) { $savedUndo[[string]$sv.entry] = @($sv.undo) } }
+
+            $videoState = New-Object 'System.Collections.Generic.List[object]'
+            foreach ($v in $savedVideos) {
+                $entry = [string]$v.entry
+                if (-not $targets.ContainsKey($entry)) {
+                    Write-PfpsWarn 'One saved video.txt has no matching file on this PC and was skipped.'
+                    continue
+                }
+                $target = $targets[$entry]
+                if ($own) {
+                    Set-PfpsFileText $target $texts[$entry]
+                    if ($savedUndo.ContainsKey($entry)) { $videoState.Add([pscustomobject]@{ path = $target; undo = $savedUndo[$entry] }) }
+                    Write-PfpsDone 'video.txt' "restored - $(Format-PfpsPath $target $Game)"
+                    continue
+                }
+                $result = Update-PfpsVideoText (Get-PfpsFileText $target) @(Get-PfpsSharedVideoSettings $texts[$entry])
+                $undo = New-Object 'System.Collections.Generic.List[object]'
+                $known = @{}
+                if ($previousUndo.ContainsKey($target.ToLowerInvariant())) {
+                    foreach ($u in $previousUndo[$target.ToLowerInvariant()]) {
+                        $undo.Add([pscustomobject]@{ key = [string]$u.key; old = $u.old })
+                        $known[([string]$u.key).ToLowerInvariant()] = $true
+                    }
+                }
+                foreach ($u in $result.Undo) {
+                    if (-not $known.ContainsKey($u.key.ToLowerInvariant())) { $undo.Add($u) }
+                }
+                Set-PfpsFileText $target $result.Text
+                $videoState.Add([pscustomobject]@{ path = $target; undo = $undo.ToArray() })
+                Write-PfpsDone 'video.txt' "$($result.Changed) changed, $($result.Added) added - $(Format-PfpsPath $target $Game)"
+            }
+
+            # --- what the uninstaller needs to know ---
+            if ($own) {
+                $saved = $manifest.state
+                if ($saved) {
+                    $baseline = ''
+                    if ($saved.baseline) {
+                        $baseline = Join-Path (Join-Path $DataDir 'backups') (Split-Path -Leaf ([string]$saved.baseline))
+                        if (-not (Test-Path -LiteralPath $baseline)) { $baseline = '' }
+                    }
+                    $savedAddons = @()
+                    if ($saved.addons) { $savedAddons = @($saved.addons) }
+                    Set-PfpsState $DataDir ([pscustomobject]@{
+                            addons         = $savedAddons
+                            installed      = [bool]$saved.installed
+                            preset         = [string]$saved.preset
+                            fov            = [string]$saved.fov
+                            version        = [string]$saved.version
+                            installedAt    = [string]$saved.installedAt
+                            gameInfo       = $Game.GameInfo
+                            baseline       = $baseline
+                            loadedGameInfo = [string]$saved.loadedGameInfo
+                            video          = $videoState.ToArray()
+                        })
+                }
+                elseif ($previous) {
+                    $previous.installed = $false
+                    Set-PfpsState $DataDir $previous
+                }
+            }
+            else {
+                # The files to return to are this PC's own: the first backup if a
+                # preset is installed right now, otherwise the one just made.
+                $baseline = $backup
+                $loaded = ''
+                if ($previous -and $previous.installed) {
+                    if ($previous.baseline -and (Test-Path -LiteralPath ([string]$previous.baseline))) { $baseline = [string]$previous.baseline }
+                    $loaded = [string]$previous.loadedGameInfo
+                }
+                # A gameinfo.gi without PatronFPS lines cannot be undone line by line.
+                # Remember what it looks like, so that Uninstall can put the own file back.
+                if (-not $giText.Contains($script:PfpsMarker)) { $loaded = Get-PfpsTextId $giText }
+                # Addon files this setup brought along, so that Uninstall can take them out again.
+                $tracked = New-Object 'System.Collections.Generic.List[object]'
+                $seen = @{}
+                if ($previous -and $previous.installed -and $previous.addons) {
+                    foreach ($a in @($previous.addons)) { $tracked.Add($a); $seen[([string]$a.name).ToLowerInvariant()] = $true }
+                }
+                foreach ($a in $addonLog) { if (-not $seen.ContainsKey($a.name.ToLowerInvariant())) { $tracked.Add($a) } }
+                Set-PfpsState $DataDir ([pscustomobject]@{
+                        addons         = $tracked.ToArray()
+                        installed      = $true
+                        preset         = [string]$manifest.preset
+                        fov            = [string]$manifest.fov
+                        version        = $script:PfpsVersion
+                        installedAt    = (Get-Date).ToString('s')
+                        gameInfo       = $Game.GameInfo
+                        baseline       = $baseline
+                        loadedGameInfo = $loaded
+                        video          = $videoState.ToArray()
+                    })
+            }
+        }
+        finally { $zip.Dispose() }
+    }
+    finally { $fs.Dispose() }
+
+    Write-Host ''
+    Write-Host "  '$([string]$manifest.name)' is loaded. Start Deadlock." -ForegroundColor Green
+    Write-Host ''
+    Write-PfpsInfo (Get-PfpsSaveSummary $manifest)
 }
 
 # ---------------------------------------------------------------------------
@@ -1520,7 +2120,8 @@ function Invoke-PatronFPS {
     param(
         [string]$Preset, [bool]$Uninstall, [bool]$FromBackup, [bool]$Status,
         [string]$GamePath, [string]$SteamPath, [string]$Source, [string]$Ref,
-        [bool]$Force, [string]$ScriptRoot, [bool]$NoLightFix, [string]$Fov
+        [bool]$Force, [string]$ScriptRoot, [bool]$NoLightFix, [string]$Fov,
+        [string]$Save, [string]$Load
     )
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
@@ -1537,7 +2138,12 @@ function Invoke-PatronFPS {
         if ($Uninstall -or $Status) { throw '-Fov only works when installing a preset.' }
         $fovAsked = Resolve-PfpsFov $Fov
     }
-    $menu = -not ($Preset -or $Uninstall -or $Status)
+    $Save = "$Save".Trim()
+    $Load = "$Load".Trim()
+    $asked = @(@($Preset, $Save, $Load) | Where-Object { $_ }).Count + [int]$Uninstall + [int]$Status
+    if ($asked -gt 1) { throw 'Use only one of -Preset, -Uninstall, -Status, -Save and -Load at a time.' }
+    if ($fovAsked -and ($Save -or $Load)) { throw '-Fov only works when installing a preset.' }
+    $menu = ($asked -eq 0)
 
     # --- where do the presets come from ---
     if (-not $Ref) { $Ref = 'main' }
@@ -1576,8 +2182,10 @@ function Invoke-PatronFPS {
     $state = Get-PfpsState $dataDir
     $giText = Get-PfpsFileText $gameInfo
     $installed = Get-PfpsInstalled $giText
-    $stale = [bool](-not $installed -and $state -and $state.installed)
-    Show-PfpsStatus $game $dataDir $installed $Status $stale
+    $custom = [bool]($state -and $state.installed -and $state.loadedGameInfo -and
+        (Get-PfpsTextId ((Remove-PfpsMarkers $giText.Split("`n")).Lines -join "`n")) -eq [string]$state.loadedGameInfo)
+    $stale = [bool](-not $installed -and $state -and $state.installed -and -not $custom)
+    Show-PfpsStatus $game $dataDir $installed $Status $stale $custom
 
     if (-not $installed -and $giText -match 'OptiLock') {
         Write-Host ''
@@ -1598,14 +2206,20 @@ function Invoke-PatronFPS {
 
     # --- what to do ---
     $action = ''
+    $saveName = ''
+    $loadPath = ''
     $fovChoice = $fovCurrent
     if ($fovAsked) { $fovChoice = $fovAsked }
     if ($Uninstall) { $action = 'uninstall' }
     elseif ($Preset) { $action = $Preset }
+    elseif ($Save) { $action = 'save'; $saveName = $Save }
+    elseif ($Load) { $action = 'load'; $loadPath = Resolve-PfpsSave $Load $dataDir }
     else {
         $items = @(
             @{ Key = 'normal'; Label = 'Normal'; Hint = 'big FPS boost, the game still looks like Deadlock' },
             @{ Key = 'extreme'; Label = 'Extreme'; Hint = 'maximum FPS for weak PCs: darker image, low-poly models, no decals' },
+            @{ Key = 'save'; Label = 'Save setup'; Hint = 'keep the current gameinfo.gi, video.txt and addons as a zip file' },
+            @{ Key = 'load'; Label = 'Load setup'; Hint = 'bring back a setup you saved earlier' },
             @{ Key = 'uninstall'; Label = 'Uninstall'; Hint = 'remove PatronFPS and restore your previous values' },
             @{ Key = 'quit'; Label = 'Quit'; Hint = '' }
         )
@@ -1613,9 +2227,38 @@ function Invoke-PatronFPS {
         if ($installed -and $installed.Preset -eq 'extreme') { $selected = 1 }
         if ($stale -and [string]$state.preset -eq 'extreme') { $selected = 1 }
         $action = Read-PfpsChoice -Title 'What do you want to do?' -Items $items -Selected $selected
-        if ($action -and $action -ne 'quit' -and $action -ne 'uninstall' -and -not $fovAsked) {
-            $fovChoice = Read-PfpsFovChoice $fovCurrent (Get-PfpsScreenAspect $game.VideoFiles)
-            if (-not $fovChoice) { $action = '' }
+        if ($action -eq 'normal' -or $action -eq 'extreme') {
+            if (-not $fovAsked) {
+                $fovChoice = Read-PfpsFovChoice $fovCurrent (Get-PfpsScreenAspect $game.VideoFiles)
+                if (-not $fovChoice) { $action = '' }
+            }
+        }
+        elseif ($action -eq 'save') {
+            Write-Host ''
+            $saveName = "$(Read-Host '  Name for this setup (empty = automatic)')"
+        }
+        elseif ($action -eq 'load') {
+            $saves = @(Get-PfpsSaves $dataDir)
+            $choices = New-Object 'System.Collections.Generic.List[object]'
+            foreach ($s in @($saves | Select-Object -First 7)) {
+                $hint = 'not readable'
+                try { $hint = Get-PfpsSaveSummary (Get-PfpsSaveInfo $s.FullName) } catch { }
+                $choices.Add(@{ Key = $s.FullName; Label = $s.BaseName; Hint = $hint })
+            }
+            $choices.Add(@{ Key = 'file'; Label = 'From a file'; Hint = 'a setup zip that someone sent you' })
+            $choices.Add(@{ Key = 'cancel'; Label = 'Cancel'; Hint = '' })
+            $pick = Read-PfpsChoice -Title 'Which setup?' -Items $choices.ToArray()
+            if ($pick -eq 'file') {
+                Write-Host ''
+                Write-PfpsInfo 'Drag the zip file into this window, or paste its path, then press Enter.'
+                $answer = "$(Read-Host '  Zip file (empty = cancel)')".Trim().Trim('"').Trim("'").Trim()
+                $pick = ''
+                if ($answer) {
+                    if (Test-Path -LiteralPath $answer -PathType Leaf) { $pick = (Resolve-Path -LiteralPath $answer).ProviderPath }
+                    else { Write-PfpsWarn "No file was found at '$answer'." }
+                }
+            }
+            if (-not $pick -or $pick -eq 'cancel') { $action = '' } else { $loadPath = $pick }
         }
         if (-not $action -or $action -eq 'quit') {
             Write-Host ''
@@ -1625,12 +2268,42 @@ function Invoke-PatronFPS {
         }
     }
 
+    if ($action -eq 'save') {
+        Write-Host ''
+        Save-PfpsSetup $saveName $game $dataDir
+        Write-Host ''
+        return
+    }
+
+    if ($action -eq 'load') {
+        $info = Get-PfpsSaveInfo $loadPath
+        $build = Get-PfpsBuildId $game
+        if ($info.buildId -and $build -and [string]$info.buildId -ne $build) {
+            Write-Host ''
+            Write-PfpsWarn 'This setup was saved with another version of Deadlock. Its gameinfo.gi may be'
+            Write-PfpsWarn 'outdated and can cause problems. Safer: install the preset again, then save a new setup.'
+            if ($menu) {
+                $go = Read-PfpsChoice -Title 'Load it anyway?' -Items @(
+                    @{ Key = 'no'; Label = 'No'; Hint = 'nothing is changed' },
+                    @{ Key = 'yes'; Label = 'Yes'; Hint = 'a backup of the current files is made first' }
+                )
+                if ($go -ne 'yes') {
+                    Write-Host ''
+                    Write-PfpsInfo 'Nothing was changed.'
+                    Write-Host ''
+                    return
+                }
+            }
+        }
+    }
+
     if (-not $Force -and (Test-PfpsGameRunning)) {
         throw 'Deadlock is running. Close the game first, then run this again. Nothing was changed.'
     }
 
     Write-Host ''
     if ($action -eq 'uninstall') { Uninstall-Pfps $game $dataDir $FromBackup }
+    elseif ($action -eq 'load') { Restore-PfpsSetup $loadPath $game $dataDir }
     else { Install-PfpsPreset $action $game $base $dataDir $NoLightFix $fovChoice }
     Write-Host ''
 }
@@ -1639,7 +2312,7 @@ $pfpsFailed = $false
 try {
     Invoke-PatronFPS -Preset $Preset -Uninstall ([bool]$Uninstall) -FromBackup ([bool]$FromBackup) -Status ([bool]$Status) `
         -GamePath $GamePath -SteamPath $SteamPath -Source $Source -Ref $Ref -Force ([bool]$Force) -ScriptRoot $PSScriptRoot `
-        -NoLightFix ([bool]$NoLightFix) -Fov $Fov
+        -NoLightFix ([bool]$NoLightFix) -Fov $Fov -Save $Save -Load $Load
 }
 catch {
     $pfpsFailed = $true

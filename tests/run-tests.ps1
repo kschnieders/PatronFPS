@@ -496,6 +496,126 @@ try {
     Assert-True ((Get-Bytes $script:gi) -eq $giMenu) 'cancelling at the FOV question changes nothing'
     $null = ('uninstall') | & powershell -NoProfile -ExecutionPolicy Bypass -File $installer -SteamPath $script:steam -Force 2>&1
     Assert-True ((Get-Bytes $script:gi) -eq $gi0 -and (Get-Bytes $script:video) -eq $video0) 'answer "uninstall" restores both files'
+
+    Write-Host ''
+    Write-Host '== saved setups ==' -ForegroundColor Cyan
+    New-FakeSteam 'saves' ($crlf + "`r`n") ($videoCrlf + "`r`n")
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $gi0 = Get-Bytes $script:gi
+    $video0 = Get-Bytes $script:video
+    $savesDir = Join-Path $env:PATRONFPS_HOME 'saves'
+    $addons = Join-Path (Split-Path -Parent $script:gi) 'addons'
+    $fixFile = Join-Path $addons 'pak01_dir.vpk'
+    $mod7 = Join-Path $addons 'pak07_dir.vpk'
+    $mod9 = Join-Path $addons 'pak09_dir.vpk'
+
+    Assert-True (Invoke-Installer -Save original) '-Save works before anything is installed'
+    Assert-True ((Get-Bytes $script:gi) -eq $gi0 -and (Get-Bytes $script:video) -eq $video0) 'saving changes nothing'
+    [void](Invoke-Installer -Preset extreme -Fov 100)
+    [System.IO.File]::WriteAllText($mod7, 'some other mod')
+    $giX = Get-Bytes $script:gi
+    $videoX = Get-Bytes $script:video
+    $fixX = Get-Bytes $fixFile
+    Assert-True (Invoke-Installer -Save 'my favourite') '-Save works with a preset installed'
+    $zipPath = Join-Path $savesDir 'my favourite.zip'
+    $z = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+    $names = @($z.Entries | ForEach-Object { $_.FullName })
+    $z.Dispose()
+    $missing = @('manifest.json', 'gameinfo.gi', 'video-1.txt', 'addons/pak01_dir.vpk', 'addons/pak07_dir.vpk' | Where-Object { $names -notcontains $_ })
+    Assert-True ($missing.Count -eq 0) "the zip holds gameinfo.gi, video.txt, the addons and a manifest $(if ($missing) { '(missing: ' + ($missing -join ', ') + ')' })"
+    [void](Invoke-Installer -Save 'my favourite')
+    Assert-True (Test-Path -LiteralPath (Join-Path $savesDir 'my favourite-2.zip')) 'saving under a used name never overwrites'
+
+    [void](Invoke-Installer -Uninstall)
+    [System.IO.File]::WriteAllText($mod7, 'changed')
+    [System.IO.File]::WriteAllText($mod9, 'installed later')
+    Assert-True (Invoke-Installer -Load 'my favourite') '-Load by name works'
+    Assert-True ((Get-Bytes $script:gi) -eq $giX -and (Get-Bytes $script:video) -eq $videoX) 'gameinfo.gi and video.txt are exactly as saved'
+    Assert-True ((Test-Path -LiteralPath $fixFile) -and (Get-Bytes $fixFile) -eq $fixX -and [System.IO.File]::ReadAllText($mod7) -eq 'some other mod') 'saved addon files are restored'
+    Assert-True ([System.IO.File]::ReadAllText($mod9) -eq 'installed later') 'addon files that are not part of the setup are left alone'
+    Assert-True (Invoke-Installer -Uninstall) 'uninstall works after loading'
+    Assert-True ((Get-Bytes $script:gi) -eq $gi0 -and (Get-Bytes $script:video) -eq $video0) 'uninstall after loading returns to the original files'
+
+    [void](Invoke-Installer -Preset normal)
+    Assert-True (Invoke-Installer -Load original) 'loading the setup saved before the install works'
+    Assert-True ((Get-Bytes $script:gi) -eq $gi0 -and (Get-Bytes $script:video) -eq $video0 -and -not (Test-Path -LiteralPath $fixFile)) 'original files are back and the light fix is gone'
+    $st = [System.IO.File]::ReadAllText((Join-Path $env:PATRONFPS_HOME 'state.json')) | ConvertFrom-Json
+    Assert-True (-not $st.installed) 'PatronFPS then counts as not installed'
+
+    $giNow = Get-Bytes $script:gi
+    Assert-True (-not (Invoke-Installer -Load 'does not exist')) 'an unknown setup name is rejected'
+    Assert-True (-not (Invoke-Installer -Load $installer)) 'a file that is not a saved setup is rejected'
+    $evil = Join-Path $work 'evil.zip'
+    Copy-Item -LiteralPath $zipPath -Destination $evil
+    $z = [System.IO.Compression.ZipFile]::Open($evil, 'Update')
+    $e = $z.GetEntry('manifest.json')
+    $r = New-Object System.IO.StreamReader($e.Open())
+    $json = $r.ReadToEnd()
+    $r.Dispose()
+    $e.Delete()
+    $w = New-Object System.IO.StreamWriter($z.CreateEntry('manifest.json').Open())
+    $w.Write($json.Replace('"pak07_dir.vpk"', '"..\\evil.vpk"'))
+    $w.Dispose()
+    $z.Dispose()
+    Assert-True ($json.Contains('"pak07_dir.vpk"') -and -not (Invoke-Installer -Load $evil)) 'a setup whose file name leaves the addons folder is rejected'
+    Assert-True ((Get-Bytes $script:gi) -eq $giNow -and -not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $addons) 'evil.vpk'))) 'rejected setups change nothing'
+    Assert-True (-not (Invoke-Installer -Save x -Load y)) '-Save and -Load together are rejected'
+
+    $null = ('3', 'from menu') | & powershell -NoProfile -ExecutionPolicy Bypass -File $installer -SteamPath $script:steam -Force 2>&1
+    Assert-True (Test-Path -LiteralPath (Join-Path $savesDir 'from menu.zip')) 'menu: answer "3" and a name save a setup'
+    [void](Invoke-Installer -Preset normal)
+    $null = ('4', 'original') | & powershell -NoProfile -ExecutionPolicy Bypass -File $installer -SteamPath $script:steam -Force 2>&1
+    Assert-True ((Get-Bytes $script:gi) -eq $gi0 -and (Get-Bytes $script:video) -eq $video0) 'menu: answer "4" and the name load a setup'
+
+    Write-Host ''
+    Write-Host '== sharing a setup with another PC ==' -ForegroundColor Cyan
+    [void](Invoke-Installer -Preset extreme -Fov 100)
+    $giA = Get-Bytes $script:gi
+    [void](Invoke-Installer -Save share)
+    $shared = Join-Path $work 'share.zip'
+    Copy-Item -LiteralPath (Join-Path $savesDir 'share.zip') -Destination $shared
+    $z = [System.IO.Compression.ZipFile]::OpenRead($shared)
+    $r = New-Object System.IO.StreamReader($z.GetEntry('manifest.json').Open())
+    $manifestText = $r.ReadToEnd()
+    $r.Dispose()
+    $z.Dispose()
+    Assert-True ($manifestText -match '"gameInfoId"' -and $manifestText -notmatch 'steamapps' -and $manifestText -notmatch ':\\' -and $manifestText -notmatch '\\\\') 'the zip holds no file paths'
+
+    # Another PC: other folders, other graphics card, other screen, other FPS limit.
+    New-FakeSteam 'otherpc' ($crlf + "`r`n") ($videoCrlf.Replace('"9988"', '"1234"').Replace('"2560"', '"1920"').Replace('"237"', '"144"') + "`r`n")
+    $giB0 = Get-Bytes $script:gi
+    $videoB0 = Get-Bytes $script:video
+    $addonsB = Join-Path (Split-Path -Parent $script:gi) 'addons'
+    New-Item -ItemType Directory -Force -Path $addonsB | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $addonsB 'pak07_dir.vpk'), 'my own mod')
+    Assert-True (Invoke-Installer -Load $shared) 'loading a setup from another PC works'
+    Assert-True ((Get-Bytes $script:gi) -eq $giA) 'gameinfo.gi is taken over'
+    $videoText = [System.IO.File]::ReadAllText($script:video)
+    $v = Get-ActiveValues $script:video
+    Assert-True ($videoText -match '"DeviceID"\s+"1234"' -and $v['setting.defaultres'][0] -eq '1920' -and $v['setting.fps_max'][0] -eq '144') 'this PC keeps its graphics card id, resolution and FPS limit'
+    $wanted = Get-PresetPairs extreme 'video.cfg'
+    $bad = @($wanted.Keys | Where-Object { -not $v.ContainsKey($_) -or $v[$_][0] -ne $wanted[$_] })
+    Assert-True ($bad.Count -eq 0) "the quality settings are taken over $(if ($bad) { '(wrong: ' + (($bad | Select-Object -First 5) -join ', ') + ')' })"
+    Assert-True ((Test-Path -LiteralPath (Join-Path $addonsB 'pak01_dir.vpk')) -and [System.IO.File]::ReadAllText((Join-Path $addonsB 'pak07_dir.vpk')) -eq 'some other mod' -and (Test-Path -LiteralPath (Join-Path $addonsB 'pak09_dir.vpk'))) 'the light fix and the shared addon files are there on the other PC'
+    Assert-True (Invoke-Installer -Uninstall) 'uninstall on the other PC works'
+    Assert-True ((Get-Bytes $script:gi) -eq $giB0 -and (Get-Bytes $script:video) -eq $videoB0) 'uninstall returns the other PC to its own gameinfo.gi and video.txt'
+    Assert-True ((Get-AddonVpks).Count -eq 1 -and [System.IO.File]::ReadAllText((Join-Path $addonsB 'pak07_dir.vpk')) -eq 'my own mod') 'uninstall removes the shared addon files and puts the own one back'
+
+    # A setup whose gameinfo.gi was not made by PatronFPS.
+    New-FakeSteam 'custompc' (($crlf + "`r`n") -replace '("fps_max"\s+)"400"', '$1"999"') ($videoCrlf + "`r`n")
+    $giCustom = Get-Bytes $script:gi
+    [void](Invoke-Installer -Save custom)
+    $customZip = Join-Path $work 'custom.zip'
+    Copy-Item -LiteralPath (Join-Path $env:PATRONFPS_HOME 'saves\custom.zip') -Destination $customZip
+    New-FakeSteam 'otherpc2' ($crlf + "`r`n") ($videoCrlf.Replace('"2560"', '"1920"') + "`r`n")
+    $giB0 = Get-Bytes $script:gi
+    $videoB0 = Get-Bytes $script:video
+    Assert-True ($giCustom -ne $giB0 -and (Invoke-Installer -Load $customZip)) 'loading a setup with a hand-made gameinfo.gi works'
+    Assert-True ((Get-Bytes $script:gi) -eq $giCustom) 'the hand-made gameinfo.gi is taken over'
+    Assert-True (Invoke-Installer -Status) '-Status works with such a setup loaded'
+    [void](Invoke-Installer -Preset normal)
+    Assert-True (Invoke-Installer -Uninstall) 'uninstall works after a preset was installed on top'
+    Assert-True ((Get-Bytes $script:gi) -eq $giB0 -and (Get-Bytes $script:video) -eq $videoB0) 'uninstall puts the own gameinfo.gi and video.txt back'
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

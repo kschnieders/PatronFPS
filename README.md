@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/banner.svg" alt="PatronFPS - Deadlock FPS Boost" width="100%"></p>
+
 # PatronFPS
 
 FPS presets for **Deadlock** on Windows, installed with one command.
@@ -50,6 +52,29 @@ After the preset the installer asks for a field of view: **Standard** (the game'
 
 PatronFPS changes the field of view through `r_aspectratio`: the picture is rendered for a wider screen and squeezed onto yours. You see more to the left and right, and everything looks narrower, about 17 % at 90 and about 29 % at 100 on a 16:9 screen. The degree values are approximate (80 = 1.75, 90 = 2.15, 100 = 2.49). Choose **Standard** to remove it again.
 
+## Save and load a setup
+
+When the game runs the way you like it, choose **Save setup** in the menu and give it a name. PatronFPS packs the current `gameinfo.gi`, every `video.txt` and the files in `game\citadel\addons` into one zip file in `%LOCALAPPDATA%\PatronFPS\saves` and shows you the full path. Saving changes nothing in the game.
+
+**Load setup** lists your saved setups and puts the chosen one back. Before that it backs up the current `gameinfo.gi` and `video.txt`. Addon files that are not part of the saved setup stay where they are. Uninstall still works afterwards, because the undo information is saved with the setup.
+
+A setup saved before a Deadlock update contains the old `gameinfo.gi`. The installer warns you when the game version has changed; installing the preset again and saving a new setup is the safer way then.
+
+### Sharing a setup
+
+The zip file works on other PCs and with other Steam accounts, so you can send it to someone. It contains no file paths, user names or account numbers.
+
+The other person runs the installer, chooses **Load setup**, then **From a file**, and drags the zip into the window (or uses `-Load "C:\path\setup.zip"`). On their PC the installer:
+
+- takes over `gameinfo.gi` and the quality settings from `video.txt`,
+- keeps their own resolution, window mode, monitor, V-Sync, FPS limit, brightness, anti-aliasing, upscaling and graphics card ids,
+- rebuilds the light fix from their own game files,
+- copies the addon files from the zip, and keeps a copy of any file of theirs that it replaces.
+
+**Uninstall** brings them back to their own files: their `gameinfo.gi` and `video.txt` values, without the addon files the setup brought along.
+
+A setup replaces game files, and addon files are mods. Only load setups from people you trust.
+
 ## Uninstall
 
 Run the install command again and choose **Uninstall**. PatronFPS removes its lines from `gameinfo.gi`, puts every `video.txt` value it changed back to what it was before, and deletes the light fix if it built one.
@@ -92,6 +117,8 @@ The same parameters work without downloading anything:
 | `-NoLightFix` | Do not build the light fix. Texture blur is then left off. |
 | `-Force` | Skip the check that Deadlock is closed. |
 | `-Fov <value>` | Field of view: `default`, `80` to `100` (degrees, approximate) or a raw `r_aspectratio` from `1.0` to `4.0`. Without it the last choice is kept. |
+| `-Save <name>` | Save the current setup as a zip file. Changes nothing in the game. |
+| `-Load <name or zip>` | Load a saved setup, by name or by the path of the zip file. |
 
 ## How it works
 

@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/banner.svg" alt="PatronFPS - Deadlock FPS Boost" width="100%"></p>
+
 # PatronFPS
 
 FPS-Presets für **Deadlock** unter Windows, mit einem einzigen Befehl installiert.
@@ -50,6 +52,29 @@ Nach dem Preset fragt der Installer nach dem Sichtfeld: **Standard** (das des Sp
 
 PatronFPS ändert das Sichtfeld über `r_aspectratio`: Das Bild wird für einen breiteren Bildschirm berechnet und auf deinen gestaucht. Du siehst links und rechts mehr, dafür wirkt alles schmaler, etwa 17 % bei 90 und etwa 29 % bei 100 auf einem 16:9-Bildschirm. Die Gradangaben sind Näherungen (80 = 1.75, 90 = 2.15, 100 = 2.49). Mit **Standard** wird es wieder entfernt.
 
+## Setup speichern und laden
+
+Wenn das Spiel so läuft, wie es dir gefällt, im Menü **Save setup** wählen und einen Namen vergeben. PatronFPS packt die aktuelle `gameinfo.gi`, jede `video.txt` und die Dateien aus `game\citadel\addons` in eine ZIP-Datei unter `%LOCALAPPDATA%\PatronFPS\saves` und zeigt dir den vollständigen Pfad an. Das Speichern ändert nichts am Spiel.
+
+**Load setup** listet deine gespeicherten Setups auf und spielt das gewählte wieder ein. Vorher wird ein Backup der aktuellen `gameinfo.gi` und `video.txt` angelegt. Addon-Dateien, die nicht zum gespeicherten Setup gehören, bleiben liegen. Uninstall funktioniert danach weiterhin, weil die Rückgängig-Informationen mit im Setup gespeichert sind.
+
+Ein Setup, das vor einem Deadlock-Update gespeichert wurde, enthält die alte `gameinfo.gi`. Der Installer warnt, wenn sich die Spielversion geändert hat; dann ist es sicherer, das Preset neu zu installieren und ein neues Setup zu speichern.
+
+### Ein Setup teilen
+
+Die ZIP-Datei funktioniert auch auf anderen PCs und mit anderen Steam-Accounts, du kannst sie also einfach verschicken. Sie enthält keine Dateipfade, Benutzernamen oder Account-Nummern.
+
+Die andere Person startet den Installer, wählt **Load setup**, dann **From a file**, und zieht die ZIP ins Fenster (oder nutzt `-Load "C:\Pfad\setup.zip"`). Auf ihrem PC macht der Installer Folgendes:
+
+- Er übernimmt die `gameinfo.gi` und die Qualitätseinstellungen aus der `video.txt`.
+- Er behält ihre eigene Auflösung, Fenstermodus, Monitor, V-Sync, FPS-Limit, Helligkeit, Kantenglättung, Upscaling und die Grafikkarten-IDs.
+- Er baut den Lichter-Fix aus ihren eigenen Spieldateien neu.
+- Er kopiert die Addon-Dateien aus der ZIP und sichert vorher jede eigene Datei, die dabei ersetzt wird.
+
+**Uninstall** bringt sie zurück zu ihren eigenen Dateien: ihre `gameinfo.gi` und ihre `video.txt`-Werte, ohne die Addon-Dateien, die das Setup mitgebracht hat.
+
+Ein Setup ersetzt Spieldateien, und Addon-Dateien sind Mods. Lade nur Setups von Leuten, denen du vertraust.
+
 ## Deinstallation
 
 Den Installationsbefehl erneut ausführen und **Uninstall** wählen. PatronFPS entfernt seine Zeilen aus der `gameinfo.gi`, setzt jeden geänderten Wert in der `video.txt` auf den Stand von vorher zurück und löscht den Lichter-Fix, falls einer gebaut wurde.
@@ -92,6 +117,8 @@ Dieselben Parameter funktionieren auch ohne Download:
 | `-NoLightFix` | Den Lichter-Fix nicht bauen. Die Textur-Unschärfe bleibt dann aus. |
 | `-Force` | Überspringt die Prüfung, ob Deadlock geschlossen ist. |
 | `-Fov <Wert>` | Sichtfeld: `default`, `80` bis `100` (Grad, Näherung) oder ein `r_aspectratio`-Wert von `1.0` bis `4.0`. Ohne Angabe bleibt die letzte Wahl erhalten. |
+| `-Save <Name>` | Speichert das aktuelle Setup als ZIP-Datei. Ändert nichts am Spiel. |
+| `-Load <Name oder ZIP>` | Lädt ein gespeichertes Setup, per Name oder per Pfad der ZIP-Datei. |
 
 ## So funktioniert es
 
