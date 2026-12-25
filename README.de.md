@@ -16,7 +16,7 @@ PatronFPS findet deine Deadlock-Installation, legt ein Backup an und spielt eine
 irm https://raw.githubusercontent.com/kschnieders/PatronFPS/main/install.ps1 | iex
 ```
 
-4. Im Menü ein Preset wählen, danach Deadlock starten.
+4. Mit den Pfeiltasten und Enter ein Preset wählen, das [Sichtfeld](#sichtfeld-fov) festlegen, danach Deadlock starten.
 
 Der erste Start nach der Installation kann länger dauern als sonst. Falls sich das Spiel dabei einmal schließt, einfach erneut starten.
 
@@ -25,9 +25,11 @@ Der erste Start nach der Installation kann länger dauern als sonst. Falls sich 
 | Preset | Für wen | Worauf du verzichtest |
 | --- | --- | --- |
 | **Normal** | Die meisten PCs. Deutlich mehr FPS, das Spiel sieht weiterhin nach Deadlock aus. | Schatten, Nebel, Bloom, Umgebungsverdeckung, Gras und Kleinkram, Stoff- und Haarsimulation, die meisten Glow-Effekte. Texturen sind sichtbar weicher. |
-| **Extreme** | Schwache PCs, die jedes Bild brauchen. | Alles aus Normal, zusätzlich: kein Post-Processing (das Bild wird dunkler und flacher), keine Decals, Low-Poly-Modelle schon auf kurze Distanz, kürzere Sichtweite, deutlich unschärfere Texturen. Enthält den [Lichter-Fix](#der-lichter-fix). |
+| **Extreme** | Schwache PCs, die jedes Bild brauchen. | Alles aus Normal, zusätzlich: kein Post-Processing (das Bild wird dunkler und flacher), keine Decals, Low-Poly-Modelle schon auf kurze Distanz, kürzere Sichtweite, deutlich unschärfere Texturen, kein HDR-Framebuffer, keine dynamischen und stationären Lichter. Enthält den [Lichter-Fix](#der-lichter-fix). |
 
-Wie viel du gewinnst, hängt von deiner Hardware ab. PatronFPS wurde bisher nicht gebenchmarkt.
+Wie viel du gewinnst, hängt davon ab, was deinen PC bremst. Die Presets nehmen vor allem der Grafikkarte Arbeit ab. Ein PC mit schwacher oder ausgelasteter Grafikkarte gewinnt deshalb am meisten. Ein PC mit starker Grafikkarte bei niedriger Auflösung hängt am Prozessor und gewinnt wenig. PatronFPS wurde bisher nicht gebenchmarkt.
+
+Für einen Vergleich mit dem Originalspiel vorher **Uninstall** ausführen. Steams *Dateien auf Fehler überprüfen* setzt nur die `gameinfo.gi` zurück; die `video.txt` behält die Preset-Werte.
 
 ### Was PatronFPS nicht anfasst
 
@@ -37,8 +39,14 @@ Das bleibt genau so, wie du es im Spiel eingestellt hast:
 - V-Sync, FPS-Limit, NVIDIA Reflex
 - Kantenglättung, Render-Skalierung, FSR / DLSS
 - Helligkeit
-- Sichtfeld (FOV) und Seitenverhältnis
+- Sichtfeld (FOV) und Seitenverhältnis, außer du wählst im Installer eines aus
 - Kamera, HUD, Eingabe, Netcode und Audio
+
+## Sichtfeld (FOV)
+
+Nach dem Preset fragt der Installer nach dem Sichtfeld: **Standard** (das des Spiels), **90**, **100** oder ein eigener Wert. Es lässt sich auch direkt angeben, zum Beispiel `-Fov 100`.
+
+PatronFPS ändert das Sichtfeld über `r_aspectratio`: Das Bild wird für einen breiteren Bildschirm berechnet und auf deinen gestaucht. Du siehst links und rechts mehr, dafür wirkt alles schmaler, etwa 17 % bei 90 und etwa 29 % bei 100 auf einem 16:9-Bildschirm. Die Gradangaben sind Näherungen (80 = 1.75, 90 = 2.15, 100 = 2.49). Mit **Standard** wird es wieder entfernt.
 
 ## Deinstallation
 
@@ -81,6 +89,7 @@ Dieselben Parameter funktionieren auch ohne Download:
 | `-SteamPath <Ordner>` | Steam-Ordner, falls er nicht in der Registry steht. |
 | `-NoLightFix` | Den Lichter-Fix nicht bauen. Die Textur-Unschärfe wird dann auf 4 begrenzt. |
 | `-Force` | Überspringt die Prüfung, ob Deadlock geschlossen ist. |
+| `-Fov <Wert>` | Sichtfeld: `default`, `80` bis `100` (Grad, Näherung) oder ein `r_aspectratio`-Wert von `1.0` bis `4.0`. Ohne Angabe bleibt die letzte Wahl erhalten. |
 
 ## So funktioniert es
 
@@ -147,6 +156,8 @@ Die Tests arbeiten mit einem nachgebauten Steam-Ordner im Temp-Verzeichnis und f
 **Das Spiel sieht falsch aus oder stürzt wiederholt ab**: Installer starten und Uninstall wählen. Hilft das nicht, die Datei von Steam reparieren lassen: *Deadlock > Eigenschaften > Installierte Dateien > Dateien auf Fehler überprüfen*.
 
 **Die Tweaks sind weg**: Ein Spiel-Update hat die `gameinfo.gi` ersetzt, oder du hast in den Spieloptionen das Grafik-Preset geändert. Installer erneut ausführen.
+
+**Der Installer meldet „Installed: partly“**: Steam hat die `gameinfo.gi` zurückgesetzt (Spiel-Update oder Dateiprüfung), die `video.txt` enthält aber noch die Preset-Werte. Ein Preset wählen, um es erneut anzuwenden, oder Uninstall, um auch die `video.txt` zurückzusetzen.
 
 **Extreme ist zu dunkel**: Extreme schaltet das Post-Processing ab, dadurch wird das Bild dunkler. Helligkeit in den Deadlock-Grafikoptionen erhöhen oder Normal verwenden.
 

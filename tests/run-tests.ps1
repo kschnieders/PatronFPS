@@ -37,6 +37,12 @@ function Invoke-Installer {
     return ($LASTEXITCODE -eq 0)
 }
 
+function Get-InstalledHeader {
+    # The marker line the installer writes into gameinfo.gi, or ''.
+    foreach ($line in [System.IO.File]::ReadAllLines($script:gi)) { if ($line -match '\[PatronFPS\] preset=') { return $line } }
+    return ''
+}
+
 function Get-PresetPairs {
     # Independent, deliberately simple reader for the preset files.
     param([string]$Preset, [string]$File)
@@ -440,6 +446,56 @@ try {
     Assert-True (-not (Invoke-Installer -Preset potato)) 'unknown preset is rejected'
     Assert-True (-not (Invoke-Installer -Preset normal -GamePath (Join-Path $work 'nope'))) 'wrong -GamePath is rejected'
     Assert-True (Invoke-Installer -Status) '-Status works'
+
+    Write-Host ''
+    Write-Host '== field of view ==' -ForegroundColor Cyan
+    New-FakeSteam 'fov' ($crlf + "`r`n") ($videoCrlf + "`r`n")
+    function Get-Aspect { $v = (Get-ActiveValues $script:gi)['r_aspectratio']; if ($v) { return (@($v) -join ',') }; return '' }
+    $gi0 = Get-Bytes $script:gi
+    $video0 = Get-Bytes $script:video
+    [void](Invoke-Installer -Preset normal)
+    $before = Get-Aspect
+    Assert-True (Invoke-Installer -Preset normal -Fov 100) '-Fov 100 installs'
+    Assert-True ((Get-Aspect) -eq '2.49') '-Fov 100 sets r_aspectratio 2.49, active exactly once'
+    [void](Invoke-Installer -Preset extreme)
+    Assert-True ((Get-Aspect) -eq '2.49') 'switching presets without -Fov keeps the choice'
+    [void](Invoke-Installer -Preset normal -Fov 95)
+    Assert-True ((Get-Aspect) -eq '2.32') '-Fov 95 is interpolated to 2.32'
+    [void](Invoke-Installer -Preset normal -Fov 2.3)
+    Assert-True ((Get-Aspect) -eq '2.3') 'a raw r_aspectratio value is accepted'
+    $giFov = Get-Bytes $script:gi
+    Assert-True (-not (Invoke-Installer -Preset normal -Fov 200)) 'an invalid -Fov is rejected'
+    Assert-True ((Get-Bytes $script:gi) -eq $giFov) 'an invalid -Fov changes nothing'
+    # Steam's file check puts the original gameinfo.gi back but leaves video.txt alone.
+    [System.IO.File]::WriteAllBytes($script:gi, [System.Convert]::FromBase64String($gi0))
+    Assert-True (Invoke-Installer -Status) '-Status works after Steam reset gameinfo.gi'
+    [void](Invoke-Installer -Preset normal)
+    Assert-True ((Get-Aspect) -eq '2.3') 'the choice survives a gameinfo.gi reset'
+    [void](Invoke-Installer -Preset normal -Fov default)
+    Assert-True ((Get-Aspect) -eq $before) '-Fov default removes it again'
+    [void](Invoke-Installer -Uninstall)
+    Assert-True ((Get-Bytes $script:gi) -eq $gi0 -and (Get-Bytes $script:video) -eq $video0) 'uninstall is byte-identical after FOV changes'
+    [void](Invoke-Installer -Preset normal)
+    [System.IO.File]::WriteAllBytes($script:gi, [System.Convert]::FromBase64String($gi0))
+    [void](Invoke-Installer -Uninstall)
+    Assert-True ((Get-Bytes $script:gi) -eq $gi0 -and (Get-Bytes $script:video) -eq $video0) 'uninstall restores video.txt when Steam already reset gameinfo.gi'
+
+    Write-Host ''
+    Write-Host '== menu without a console window (typed answers) ==' -ForegroundColor Cyan
+    New-FakeSteam 'menu' ($crlf + "`r`n") ($videoCrlf + "`r`n")
+    $gi0 = Get-Bytes $script:gi
+    $video0 = Get-Bytes $script:video
+    $null = ('1', '3') | & powershell -NoProfile -ExecutionPolicy Bypass -File $installer -SteamPath $script:steam -Force 2>&1
+    Assert-True ((Get-InstalledHeader) -match 'preset=normal .* fov=100 ' -and (Get-Aspect) -eq '2.49') 'answers "1" and "3": Normal with FOV 100'
+    $null = ('2') | & powershell -NoProfile -ExecutionPolicy Bypass -File $installer -SteamPath $script:steam -Force 2>&1
+    Assert-True ((Get-InstalledHeader) -match 'preset=extreme .* fov=100 ' -and (Get-Aspect) -eq '2.49') 'answer "2", then end of input: Extreme, FOV kept'
+    $giMenu = Get-Bytes $script:gi
+    $null = ('q') | & powershell -NoProfile -ExecutionPolicy Bypass -File $installer -SteamPath $script:steam -Force 2>&1
+    Assert-True ((Get-Bytes $script:gi) -eq $giMenu) 'answer "q" changes nothing'
+    $null = ('1', 'q') | & powershell -NoProfile -ExecutionPolicy Bypass -File $installer -SteamPath $script:steam -Force 2>&1
+    Assert-True ((Get-Bytes $script:gi) -eq $giMenu) 'cancelling at the FOV question changes nothing'
+    $null = ('uninstall') | & powershell -NoProfile -ExecutionPolicy Bypass -File $installer -SteamPath $script:steam -Force 2>&1
+    Assert-True ((Get-Bytes $script:gi) -eq $gi0 -and (Get-Bytes $script:video) -eq $video0) 'answer "uninstall" restores both files'
 }
 finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue

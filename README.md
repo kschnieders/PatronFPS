@@ -16,7 +16,7 @@ PatronFPS finds your Deadlock installation, makes a backup, and applies one of t
 irm https://raw.githubusercontent.com/kschnieders/PatronFPS/main/install.ps1 | iex
 ```
 
-4. Pick a preset from the menu, then start Deadlock.
+4. Pick a preset with the arrow keys and Enter, choose a [field of view](#field-of-view), then start Deadlock.
 
 The first start after installing can take longer than usual. If the game closes once on that first start, start it again.
 
@@ -25,9 +25,11 @@ The first start after installing can take longer than usual. If the game closes 
 | Preset | For whom | What you give up |
 | --- | --- | --- |
 | **Normal** | Most PCs. A large FPS gain while the game still looks like Deadlock. | Shadows, fog, bloom, ambient occlusion, grass and clutter, cloth and hair simulation, most glow effects. Textures are noticeably softer. |
-| **Extreme** | Weak PCs that need every frame. | Everything from Normal, plus: no post-processing (the image gets darker and flatter), no decals, low-poly models at short range, shorter view distance, much blurrier textures. Includes the [light fix](#the-light-fix). |
+| **Extreme** | Weak PCs that need every frame. | Everything from Normal, plus: no post-processing (the image gets darker and flatter), no decals, low-poly models at short range, shorter view distance, much blurrier textures, no HDR frame buffer, no dynamic or stationary lights. Includes the [light fix](#the-light-fix). |
 
-How much you gain depends on your hardware. PatronFPS has not been benchmarked yet.
+How much you gain depends on what limits your PC. The presets mostly take work off the graphics card, so a PC with a weak or busy graphics card gains the most. A PC with a strong graphics card at a low resolution is limited by its processor and gains little. PatronFPS has not been benchmarked yet.
+
+To compare against the original game, use **Uninstall** first. Steam's *Verify integrity of game files* only resets `gameinfo.gi`; `video.txt` keeps the preset values.
 
 ### What PatronFPS does not touch
 
@@ -37,8 +39,14 @@ These stay exactly as you set them in the game:
 - V-Sync, FPS limit, NVIDIA Reflex
 - anti-aliasing, render scale, FSR / DLSS
 - brightness
-- field of view and aspect ratio
+- field of view and aspect ratio, unless you pick one in the installer
 - camera, HUD, input, netcode and audio
+
+## Field of view
+
+After the preset the installer asks for a field of view: **Standard** (the game's own), **90**, **100** or a custom value. You can also pass it directly, for example `-Fov 100`.
+
+PatronFPS changes the field of view through `r_aspectratio`: the picture is rendered for a wider screen and squeezed onto yours. You see more to the left and right, and everything looks narrower, about 17 % at 90 and about 29 % at 100 on a 16:9 screen. The degree values are approximate (80 = 1.75, 90 = 2.15, 100 = 2.49). Choose **Standard** to remove it again.
 
 ## Uninstall
 
@@ -81,6 +89,7 @@ The same parameters work without downloading anything:
 | `-SteamPath <folder>` | Steam folder, if it is not found in the registry. |
 | `-NoLightFix` | Do not build the light fix. Texture blur is then limited to 4. |
 | `-Force` | Skip the check that Deadlock is closed. |
+| `-Fov <value>` | Field of view: `default`, `80` to `100` (degrees, approximate) or a raw `r_aspectratio` from `1.0` to `4.0`. Without it the last choice is kept. |
 
 ## How it works
 
@@ -147,6 +156,8 @@ The tests use a fake Steam folder in your temp directory and never touch the rea
 **The game looks wrong or crashes repeatedly**: Run the installer and choose Uninstall. If that does not help, let Steam repair the file: *Deadlock > Properties > Installed Files > Verify integrity of game files*.
 
 **The tweaks are gone**: A game update replaced `gameinfo.gi`, or you changed the graphics preset in the game options. Run the installer again.
+
+**The installer says "Installed: partly"**: Steam reset `gameinfo.gi` (game update or file check) while `video.txt` still has the preset values. Pick a preset to apply it again, or Uninstall to put `video.txt` back too.
 
 **Extreme is too dark**: Extreme turns off post-processing, which darkens the image. Raise the brightness in the Deadlock video options, or use Normal.
 

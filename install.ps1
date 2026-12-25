@@ -55,11 +55,25 @@
 .PARAMETER Force
     Skips the "is Deadlock running" check.
 
+.PARAMETER Fov
+    Field of view, set together with the preset:
+
+        default   the game's own field of view (removes an earlier choice)
+        80..100   approximate field of view in degrees
+        1.0..4.0  a raw r_aspectratio value
+
+    This works by rendering with a wider aspect ratio (r_aspectratio), so a
+    wider view also makes everything look narrower. Without -Fov the choice
+    made last time is kept.
+
 .EXAMPLE
     irm https://raw.githubusercontent.com/kschnieders/PatronFPS/main/install.ps1 | iex
 
 .EXAMPLE
     .\install.ps1 -Preset extreme
+
+.EXAMPLE
+    .\install.ps1 -Preset normal -Fov 100
 
 .EXAMPLE
     .\install.ps1 -Uninstall
@@ -78,13 +92,14 @@ param(
     [string]$Source,
     [string]$Ref = 'main',
     [switch]$NoLightFix,
-    [switch]$Force
+    [switch]$Force,
+    [string]$Fov
 )
 
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-$script:PfpsVersion    = '1.0.0'
+$script:PfpsVersion    = '1.1.0'
 $script:PfpsRepo       = 'kschnieders/PatronFPS'
 $script:PfpsAppId      = '1422450'
 $script:PfpsPresets    = @('normal', 'extreme')
@@ -94,7 +109,7 @@ $script:PfpsOrigPrefix = '// [PatronFPS:orig] '
 $script:PfpsEnc        = [System.Text.Encoding]::GetEncoding(28591)
 $script:PfpsTokenRx    = New-Object System.Text.RegularExpressions.Regex('//.*|"([^"]*)"|([{}])|((?:(?!//)[^\s{}"])+)')
 $script:PfpsOrigRx     = New-Object System.Text.RegularExpressions.Regex('^([ \t]*)// \[PatronFPS:orig\] ([\s\S]*)$')
-$script:PfpsHeaderRx   = New-Object System.Text.RegularExpressions.Regex('// \[PatronFPS\] preset=([a-z]+) version=([0-9A-Za-z.\-]+)')
+$script:PfpsHeaderRx   = New-Object System.Text.RegularExpressions.Regex('// \[PatronFPS\] preset=([a-z]+) version=([0-9A-Za-z.\-]+)(?: fov=([0-9A-Za-z.]+))?')
 $script:PfpsVideoRx    = New-Object System.Text.RegularExpressions.Regex('^(\s*)"([^"]+)"(\s+)"([^"]*)"([\s\S]*)$')
 
 # Light fix (see Get-Help: -NoLightFix)
@@ -109,10 +124,180 @@ $script:PfpsVtexBlockBytes = @{ 1 = 8; 2 = 16; 21 = 16; 22 = 16; 23 = 16; 25 = 8
 # ---------------------------------------------------------------------------
 # Console output
 # ---------------------------------------------------------------------------
-function Write-PfpsStep { param([string]$Text) Write-Host ''; Write-Host "> $Text" -ForegroundColor Cyan }
-function Write-PfpsInfo { param([string]$Text) Write-Host "  $Text" }
-function Write-PfpsOk   { param([string]$Text) Write-Host "  [ok] $Text" -ForegroundColor Green }
-function Write-PfpsWarn { param([string]$Text) Write-Host "  [!]  $Text" -ForegroundColor Yellow }
+function Test-PfpsInteractive {
+    # True when keys can be read one at a time and the cursor can be moved:
+    # a real console window, nothing piped in or out.
+    try {
+        if ($Host.Name -ne 'ConsoleHost') { return $false }
+        if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { return $false }
+        $null = [Console]::KeyAvailable
+        $null = [Console]::CursorTop
+        return ([Console]::WindowWidth -ge 40)
+    }
+    catch { return $false }
+}
+
+function Get-PfpsGlyphs {
+    # Line and arrow characters, built from code points so this file stays pure ASCII.
+    # Plain ASCII is used when the output does not go to a console window.
+    $plain = $true
+    try { $plain = ($Host.Name -ne 'ConsoleHost') -or [Console]::IsOutputRedirected } catch { }
+    if ($plain) {
+        return @{ H = '-'; V = '|'; TL = '+'; TR = '+'; BL = '+'; BR = '+'; Sel = '>'; Ok = '*'; Up = 'Up'; Down = 'Down'; Dot = '-' }
+    }
+    return @{
+        H = [string][char]0x2500; V = [string][char]0x2502
+        TL = [string][char]0x250C; TR = [string][char]0x2510; BL = [string][char]0x2514; BR = [string][char]0x2518
+        Sel = [string][char]0x25BA; Ok = [string][char]0x221A
+        Up = [string][char]0x2191; Down = [string][char]0x2193; Dot = [string][char]0x00B7
+    }
+}
+$script:PfpsGlyph = Get-PfpsGlyphs
+
+function Write-PfpsBanner {
+    $g = $script:PfpsGlyph
+    $text = "  PatronFPS $($script:PfpsVersion)  $($g.Dot)  FPS presets for Deadlock  "
+    $bar = $g.H * $text.Length
+    Write-Host ''
+    Write-Host "  $($g.TL)$bar$($g.TR)" -ForegroundColor Cyan
+    Write-Host "  $($g.V)" -ForegroundColor Cyan -NoNewline
+    Write-Host $text -NoNewline
+    Write-Host $g.V -ForegroundColor Cyan
+    Write-Host "  $($g.BL)$bar$($g.BR)" -ForegroundColor Cyan
+    Write-Host ''
+}
+
+function Write-PfpsInfo { param([string]$Text) Write-Host "    $Text" }
+function Write-PfpsWarn { param([string]$Text) Write-Host "  ! $Text" -ForegroundColor Yellow }
+
+function Write-PfpsRow {
+    # "    Label          value"
+    param([string]$Label, [string]$Value, [string]$Color)
+    Write-Host "    $($Label.PadRight(14)) " -NoNewline
+    if ($Color) { Write-Host $Value -ForegroundColor $Color } else { Write-Host $Value }
+}
+
+function Write-PfpsDone {
+    # "  v Label          detail" - one finished step
+    param([string]$Label, [string]$Detail)
+    Write-Host "  $($script:PfpsGlyph.Ok) " -ForegroundColor Green -NoNewline
+    Write-Host "$($Label.PadRight(14)) $Detail"
+}
+
+function Format-PfpsPath {
+    # Shortens a path for display.
+    param([string]$Path, $Game)
+    $p = "$Path"
+    $ic = [System.StringComparison]::OrdinalIgnoreCase
+    if ($Game -and $Game.Root -and $p.StartsWith([string]$Game.Root, $ic)) { return 'Deadlock' + $p.Substring(([string]$Game.Root).Length) }
+    $i = $p.IndexOf('\userdata\', $ic)
+    if ($i -ge 0) { return 'Steam' + $p.Substring($i) }
+    if ($env:LOCALAPPDATA -and $p.StartsWith($env:LOCALAPPDATA, $ic)) { return '%LOCALAPPDATA%' + $p.Substring($env:LOCALAPPDATA.Length) }
+    return $p
+}
+
+function Write-PfpsMenuLine {
+    # One menu row, padded to the full width so that redrawing overwrites the old row.
+    param([string]$Left, [string]$Hint, [bool]$Active, [int]$Width)
+    if ($Left.Length -gt $Width) { $Left = $Left.Substring(0, $Width) }
+    $room = $Width - $Left.Length
+    $right = ''
+    if ($Hint) { $right = "   $Hint" }
+    if ($right.Length -gt $room) { $right = $right.Substring(0, $room) }
+    $right = $right.PadRight($room)
+    if ($Active) { Write-Host $Left -ForegroundColor Cyan -NoNewline } else { Write-Host $Left -NoNewline }
+    Write-Host $right -ForegroundColor DarkGray
+}
+
+function Read-PfpsChoice {
+    # Lets the user pick one of $Items (hashtables with Key, Label, Hint).
+    # In a console window: arrow keys + Enter (number keys work as shortcuts).
+    # Anywhere else: a numbered list and a typed answer.
+    # Returns the Key, or $null when cancelled.
+    param([string]$Title, [object[]]$Items, [int]$Selected = 0, [switch]$EmptyKeepsSelected)
+    $g = $script:PfpsGlyph
+    $count = $Items.Count
+    if ($Selected -lt 0 -or $Selected -ge $count) { $Selected = 0 }
+    $pad = 0
+    foreach ($item in $Items) { if ($item.Label.Length -gt $pad) { $pad = $item.Label.Length } }
+    Write-Host ''
+
+    if (-not (Test-PfpsInteractive)) {
+        Write-Host "  $Title" -ForegroundColor Cyan
+        for ($i = 0; $i -lt $count; $i++) {
+            $line = "   [$($i + 1)] $($Items[$i].Label.PadRight($pad))"
+            if ($Items[$i].Hint) { $line = "$line   $($Items[$i].Hint)" }
+            Write-Host $line
+        }
+        $prompt = "  Your choice (1-$count)"
+        if ($EmptyKeepsSelected) { $prompt = "$prompt, Enter = $($Items[$Selected].Label)" }
+        while ($true) {
+            $answer = "$(Read-Host $prompt)".Trim().ToLowerInvariant()
+            if (-not $answer) {
+                if ($EmptyKeepsSelected) { return $Items[$Selected].Key }
+                return $null
+            }
+            if (@('q', 'quit', 'exit') -contains $answer) { return $null }
+            for ($i = 0; $i -lt $count; $i++) {
+                if ($answer -eq [string]($i + 1) -or $answer -eq ([string]$Items[$i].Key).ToLowerInvariant() -or $answer -eq $Items[$i].Label.ToLowerInvariant()) {
+                    return $Items[$i].Key
+                }
+            }
+            Write-PfpsWarn "Please enter a number from 1 to $count."
+        }
+    }
+
+    $height = $count + 3          # title, items, empty line, key help
+    $index = $Selected
+    $result = $null
+    $done = $false
+    $top = -1
+    $width = 40
+    $cursorWas = $true
+    try { $cursorWas = [Console]::CursorVisible; [Console]::CursorVisible = $false } catch { }
+    try {
+        while (-not $done) {
+            $width = [Math]::Max(20, [Math]::Min([Console]::WindowWidth, [Console]::BufferWidth) - 1)
+            if ($top -ge 0) { try { [Console]::SetCursorPosition(0, $top) } catch { $top = -1 } }
+            Write-PfpsMenuLine "  $Title" '' $true $width
+            for ($i = 0; $i -lt $count; $i++) {
+                $mark = ' '
+                if ($i -eq $index) { $mark = $g.Sel }
+                Write-PfpsMenuLine "  $mark $($Items[$i].Label.PadRight($pad))" ([string]$Items[$i].Hint) ($i -eq $index) $width
+            }
+            Write-PfpsMenuLine '' '' $false $width
+            Write-PfpsMenuLine '' "$($g.Up)/$($g.Down) move   Enter select   Esc cancel" $false $width
+            # Worked out after the first draw, because drawing may have scrolled the window.
+            if ($top -lt 0) { $top = [Math]::Max(0, [Console]::CursorTop - $height) }
+
+            $key = [Console]::ReadKey($true)
+            $char = ([string]$key.KeyChar).ToLowerInvariant()
+            if ($key.Key -eq [ConsoleKey]::UpArrow -or $char -eq 'k' -or $char -eq 'w') { $index = ($index + $count - 1) % $count }
+            elseif ($key.Key -eq [ConsoleKey]::DownArrow -or $char -eq 'j' -or $char -eq 's') { $index = ($index + 1) % $count }
+            elseif ($key.Key -eq [ConsoleKey]::Home) { $index = 0 }
+            elseif ($key.Key -eq [ConsoleKey]::End) { $index = $count - 1 }
+            elseif ($key.Key -eq [ConsoleKey]::Enter) { $result = $Items[$index].Key; $done = $true }
+            elseif ($key.Key -eq [ConsoleKey]::Escape -or $char -eq 'q') { $done = $true }
+            elseif ($char -match '^[1-9]$' -and [int]$char -le $count) { $index = [int]$char - 1; $result = $Items[$index].Key; $done = $true }
+        }
+
+        # Collapse the menu to one line that shows the answer.
+        try {
+            $answer = 'cancelled'
+            if ($null -ne $result) { $answer = $Items[$index].Label }
+            [Console]::SetCursorPosition(0, $top)
+            Write-Host "  $Title  " -NoNewline
+            Write-Host $answer.PadRight([Math]::Max(0, $width - $Title.Length - 4)) -ForegroundColor Cyan
+            for ($i = 1; $i -lt $height; $i++) { Write-Host (''.PadRight($width)) }
+            [Console]::SetCursorPosition(0, $top + 1)
+        }
+        catch { }
+    }
+    finally {
+        try { [Console]::CursorVisible = $cursorWas } catch { }
+    }
+    return $result
+}
 
 # ---------------------------------------------------------------------------
 # File helpers
@@ -525,9 +710,13 @@ function Get-PfpsInstalled {
     # Reads preset and version from the marker header inside gameinfo.gi.
     param([string]$Text)
     $m = $script:PfpsHeaderRx.Match($Text)
-    if ($m.Success) { return [pscustomobject]@{ Preset = $m.Groups[1].Value; Version = $m.Groups[2].Value } }
+    if ($m.Success) {
+        $fov = 'default'
+        if ($m.Groups[3].Success) { $fov = $m.Groups[3].Value }
+        return [pscustomobject]@{ Preset = $m.Groups[1].Value; Version = $m.Groups[2].Value; Fov = $fov }
+    }
     if ($Text.Contains($script:PfpsMarker) -or $Text.Contains($script:PfpsOrigPrefix)) {
-        return [pscustomobject]@{ Preset = 'unknown'; Version = 'unknown' }
+        return [pscustomobject]@{ Preset = 'unknown'; Version = 'unknown'; Fov = 'default' }
     }
     return $null
 }
@@ -994,25 +1183,132 @@ function Test-PfpsGameRunning {
 }
 
 # ---------------------------------------------------------------------------
+# Field of view
+# ---------------------------------------------------------------------------
+function Resolve-PfpsFov {
+    # Turns what the user asked for into an r_aspectratio value.
+    #   default          -> nothing is set, the game keeps its own field of view
+    #   80 .. 100        -> field of view in degrees. The engine has no usable FOV
+    #                       setting for online play; the view is widened by rendering
+    #                       with a wider aspect ratio, which squeezes the picture.
+    #                       Known reference points: 80 = 1.75, 90 = 2.15, 100 = 2.49.
+    #   1.0 .. 4.0       -> r_aspectratio directly
+    param([string]$Token)
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $t = "$Token".Trim().ToLowerInvariant().Replace(',', '.')
+    if ($t -eq '' -or $t -eq 'default' -or $t -eq 'standard' -or $t -eq 'off') {
+        return [pscustomobject]@{ Token = 'default'; Aspect = $null; Label = 'Standard' }
+    }
+    $n = 0.0
+    if ([double]::TryParse($t, [System.Globalization.NumberStyles]::Float, $inv, [ref]$n)) {
+        if ($n -ge 80 -and $n -le 100) {
+            $aspect = 2.15 + ($n - 90) * 0.034
+            if ($n -le 90) { $aspect = 1.75 + ($n - 80) * 0.04 }
+            $shown = $n.ToString('0.##', $inv)
+            return [pscustomobject]@{ Token = $shown; Aspect = $aspect.ToString('0.00', $inv); Label = "FOV $shown" }
+        }
+        if ($n -ge 1 -and $n -le 4) {
+            $shown = $n.ToString('0.###', $inv)
+            return [pscustomobject]@{ Token = $shown; Aspect = $shown; Label = "r_aspectratio $shown" }
+        }
+    }
+    throw "Unknown FOV '$Token'. Use 'default', a field of view from 80 to 100, or an r_aspectratio from 1.0 to 4.0."
+}
+
+function Get-PfpsScreenAspect {
+    # Width / height of the resolution set in video.txt, or 0 when unknown.
+    param([string[]]$VideoFiles)
+    foreach ($file in $VideoFiles) {
+        try {
+            $text = Get-PfpsFileText $file
+            $w = [regex]::Match($text, '"setting\.defaultres"\s+"(\d+)"')
+            $h = [regex]::Match($text, '"setting\.defaultresheight"\s+"(\d+)"')
+            if ($w.Success -and $h.Success -and [int]$w.Groups[1].Value -gt 0 -and [int]$h.Groups[1].Value -gt 0) {
+                return ([double]$w.Groups[1].Value / [double]$h.Groups[1].Value)
+            }
+        }
+        catch { }
+    }
+    return 0.0
+}
+
+function Get-PfpsSqueezeText {
+    # What a given r_aspectratio does to the picture on this screen.
+    param([string]$Aspect, [double]$ScreenAspect)
+    if (-not $Aspect -or $ScreenAspect -le 0) { return '' }
+    $a = [double]::Parse($Aspect, [System.Globalization.CultureInfo]::InvariantCulture)
+    $ratio = $ScreenAspect / $a
+    if ($ratio -lt 0.995) { return "everything looks about $([int][Math]::Round((1 - $ratio) * 100)) % narrower" }
+    if ($ratio -gt 1.005) { return 'narrower view than your screen shows by itself' }
+    return 'same as your screen'
+}
+
+function Read-PfpsFovChoice {
+    # Menu for the field of view. Returns a resolved FOV object.
+    param($Current, [double]$ScreenAspect)
+    $items = New-Object 'System.Collections.Generic.List[object]'
+    $selected = 0
+    if ($Current.Aspect -and @('90', '100') -notcontains $Current.Token) {
+        $items.Add(@{ Key = $Current.Token; Label = "Keep $($Current.Label)"; Hint = (Get-PfpsSqueezeText $Current.Aspect $ScreenAspect) })
+    }
+    $items.Add(@{ Key = 'default'; Label = 'Standard'; Hint = "the game's own field of view, nothing is stretched" })
+    foreach ($degrees in @('90', '100')) {
+        $fov = Resolve-PfpsFov $degrees
+        $hint = 'wider view'
+        if ($degrees -eq '100') { $hint = 'widest view' }
+        $squeeze = Get-PfpsSqueezeText $fov.Aspect $ScreenAspect
+        if ($squeeze) { $hint = "$hint, $squeeze" }
+        $items.Add(@{ Key = $degrees; Label = $degrees; Hint = $hint })
+    }
+    $items.Add(@{ Key = 'custom'; Label = 'Custom'; Hint = 'type your own value' })
+    for ($i = 0; $i -lt $items.Count; $i++) { if ($items[$i].Key -eq $Current.Token) { $selected = $i } }
+
+    $choice = Read-PfpsChoice -Title 'Field of view' -Items $items.ToArray() -Selected $selected -EmptyKeepsSelected
+    if ($null -eq $choice) { return $null }      # cancelled
+    if ($choice -ne 'custom') { return (Resolve-PfpsFov $choice) }
+    while ($true) {
+        $answer = Read-Host '  Field of view 80-100, or r_aspectratio 1.0-4.0 (empty = no change)'
+        if (-not "$answer".Trim()) { return $Current }
+        try { return (Resolve-PfpsFov $answer) }
+        catch { Write-PfpsWarn $_.Exception.Message }
+    }
+}
+
+# ---------------------------------------------------------------------------
 # Actions
 # ---------------------------------------------------------------------------
 function Install-PfpsPreset {
-    param([string]$Name, $Game, [string]$Base, [string]$DataDir, [bool]$NoLightFix)
+    param([string]$Name, $Game, [string]$Base, [string]$DataDir, [bool]$NoLightFix, $Fov)
+    $title = $Name.Substring(0, 1).ToUpperInvariant() + $Name.Substring(1)
 
-    Write-PfpsStep "Loading preset '$Name'"
     $preset = Get-PfpsPreset $Name $Base
-    Write-PfpsOk "$($preset.Overrides.Count) gameinfo.gi values, $($preset.Settings.Count) video.txt values"
+    Write-PfpsDone 'Preset' "$title - $($preset.Overrides.Count) gameinfo.gi values, $($preset.Settings.Count) video.txt values"
 
     if ($Game.VideoFiles.Count -eq 0) {
         throw "No video.txt found. Start Deadlock once, close it again, then re-run this script. Nothing was changed."
+    }
+
+    # The field of view is one more console variable on top of the preset.
+    $overrides = $preset.Overrides
+    if ($Fov.Aspect) {
+        $overrides = @($overrides | Where-Object { -not ($_.Path -ieq 'ConVars' -and $_.Key -ieq 'r_aspectratio') })
+        $overrides += [pscustomobject]@{ Path = 'ConVars'; Key = 'r_aspectratio'; Value = $Fov.Aspect }
+        $squeeze = Get-PfpsSqueezeText $Fov.Aspect (Get-PfpsScreenAspect $Game.VideoFiles)
+        $detail = "$($Fov.Label) - r_aspectratio $($Fov.Aspect)"
+        if ($Fov.Label -like 'r_aspectratio*') { $detail = $Fov.Label }
+        if ($squeeze) { $detail = "$detail, $squeeze" }
+        Write-PfpsDone 'Field of view' $detail
+    }
+    else {
+        Write-PfpsDone 'Field of view' 'Standard - not changed'
     }
 
     # Work everything out in memory first, so a problem cannot leave a half-patched game.
     $giText = Get-PfpsFileText $Game.GameInfo
     $eol = Get-PfpsEol $giText
     $clean = Remove-PfpsMarkers $giText.Split("`n")
-    $header = "preset=$Name version=$($script:PfpsVersion) | https://github.com/$($script:PfpsRepo) | remove: re-run the installer and choose Uninstall"
-    $patched = Add-PfpsOverrides $clean.Lines $preset.Overrides $header $eol
+    $header = "preset=$Name version=$($script:PfpsVersion) fov=$($Fov.Token) | https://github.com/$($script:PfpsRepo) | remove: re-run the installer and choose Uninstall"
+    $patched = Add-PfpsOverrides $clean.Lines $overrides $header $eol
     $applied = $patched.Stats.Changed + $patched.Stats.Added + $patched.Stats.Same
     if ($applied -eq 0) { throw 'None of the preset values could be placed in gameinfo.gi. Nothing was changed.' }
     $giLines = $patched.Lines
@@ -1029,12 +1325,10 @@ function Install-PfpsPreset {
     if ($bias -gt $script:PfpsMipBiasSafe) {
         $reason = '-NoLightFix was given'
         if (-not $NoLightFix) {
-            Write-PfpsStep 'Building the light fix from your game files'
             try {
                 $built = New-PfpsLightFix $Game.Citadel
                 $giLines = (Add-PfpsAddonSearchPath $giLines $eol).Lines
                 $lightFix = $built
-                foreach ($t in $lightFix.Textures) { Write-PfpsOk $t }
             }
             catch { $reason = $_.Exception.Message }
         }
@@ -1071,9 +1365,8 @@ function Install-PfpsPreset {
         $videoResults.Add([pscustomobject]@{ Path = $file; Result = $result; Undo = $undo.ToArray() })
     }
 
-    Write-PfpsStep 'Creating backup'
     $backup = New-PfpsBackup $DataDir $Game.GameInfo $Game.VideoFiles
-    Write-PfpsOk $backup
+    Write-PfpsDone 'Backup' (Format-PfpsPath $backup $Game)
     $baseline = $backup
     if ($state -and $state.installed -and $state.baseline -and (Test-Path -LiteralPath ([string]$state.baseline))) {
         $baseline = [string]$state.baseline
@@ -1082,7 +1375,6 @@ function Install-PfpsPreset {
     # The VPK goes first: if it cannot be written, nothing else has been touched yet.
     $ownVpks = @(Get-PfpsLightFixFiles $Game.Citadel)
     if ($lightFix) {
-        Write-PfpsStep 'Installing the light fix'
         $target = $null
         if ($ownVpks.Count -gt 0) { $target = $ownVpks[0] } else { $target = Get-PfpsFreeAddonSlot $Game.Citadel }
         $addons = Split-Path -Parent $target
@@ -1090,31 +1382,30 @@ function Install-PfpsPreset {
         try { [System.IO.File]::WriteAllBytes($target, $lightFix.Bytes) }
         catch [System.UnauthorizedAccessException] { throw "No write access to $addons. Run PowerShell as administrator and try again. Nothing was changed." }
         for ($i = 1; $i -lt $ownVpks.Count; $i++) { Remove-Item -LiteralPath $ownVpks[$i] -Force }
-        Write-PfpsOk "$target  ($($lightFix.Bytes.Length) bytes)"
+        Write-PfpsDone 'Light fix' "built from your game files - $(Format-PfpsPath $target $Game)"
     }
     else {
         foreach ($f in $ownVpks) {
             Remove-Item -LiteralPath $f -Force
-            Write-PfpsInfo "Removed the light fix, this preset does not need it: $f"
+            Write-PfpsDone 'Light fix' "removed, this preset does not need it - $(Format-PfpsPath $f $Game)"
         }
     }
 
-    Write-PfpsStep 'Patching gameinfo.gi'
     Set-PfpsFileText $Game.GameInfo ($giLines -join "`n")
-    Write-PfpsOk "$($patched.Stats.Added) values added, $($patched.Stats.Changed) existing values overridden, $($patched.Stats.Same) already matched"
+    Write-PfpsDone 'gameinfo.gi' "$($patched.Stats.Added) values added, $($patched.Stats.Changed) overridden, $($patched.Stats.Same) already matched"
     foreach ($s in $patched.Stats.Skipped) { Write-PfpsWarn "skipped $s" }
 
-    Write-PfpsStep 'Patching video.txt'
     $videoState = New-Object 'System.Collections.Generic.List[object]'
     foreach ($v in $videoResults) {
         Set-PfpsFileText $v.Path $v.Result.Text
-        Write-PfpsOk "$($v.Path)  ($($v.Result.Changed) changed, $($v.Result.Added) added)"
+        Write-PfpsDone 'video.txt' "$($v.Result.Changed) changed, $($v.Result.Added) added - $(Format-PfpsPath $v.Path $Game)"
         $videoState.Add([pscustomobject]@{ path = $v.Path; undo = $v.Undo })
     }
 
     Set-PfpsState $DataDir ([pscustomobject]@{
             installed   = $true
             preset      = $Name
+            fov         = $Fov.Token
             version     = $script:PfpsVersion
             installedAt = (Get-Date).ToString('s')
             gameInfo    = $Game.GameInfo
@@ -1123,7 +1414,8 @@ function Install-PfpsPreset {
         })
 
     Write-Host ''
-    Write-Host "  Preset '$Name' is installed. Start Deadlock." -ForegroundColor Green
+    Write-Host "  $title is installed. Start Deadlock." -ForegroundColor Green
+    Write-Host ''
     Write-PfpsInfo 'Resolution, window mode, V-Sync, FPS limit and upscaling were left as they were.'
     Write-PfpsInfo 'The first start can take longer than usual. If the game closes once, start it again.'
     Write-PfpsInfo 'After a Deadlock update removed the tweaks, simply run this installer again.'
@@ -1138,7 +1430,6 @@ function Uninstall-Pfps {
             throw "No backup is recorded in $DataDir. Use Steam > Deadlock > Properties > Installed Files > 'Verify integrity of game files' to restore gameinfo.gi."
         }
         $baseline = [string]$state.baseline
-        Write-PfpsStep "Restoring files from $baseline"
         $manifest = [System.IO.File]::ReadAllText((Join-Path $baseline 'manifest.json')) | ConvertFrom-Json
         foreach ($f in @($manifest.files)) {
             $target = [string]$f.original
@@ -1147,22 +1438,20 @@ function Uninstall-Pfps {
                 continue
             }
             Set-PfpsFileText $target (Get-PfpsFileText (Join-Path $baseline ([string]$f.backup)))
-            Write-PfpsOk $target
+            Write-PfpsDone 'Restored' "$(Format-PfpsPath $target $Game) - from backup $(Split-Path -Leaf $baseline)"
         }
     }
     else {
-        Write-PfpsStep 'Removing PatronFPS from gameinfo.gi'
         $giText = Get-PfpsFileText $Game.GameInfo
         $clean = Remove-PfpsMarkers $giText.Split("`n")
         if ($clean.Touched -gt 0) {
             Set-PfpsFileText $Game.GameInfo ($clean.Lines -join "`n")
-            Write-PfpsOk "$($clean.Touched) PatronFPS lines removed or restored"
+            Write-PfpsDone 'gameinfo.gi' "$($clean.Touched) PatronFPS lines removed or restored"
         }
         else {
-            Write-PfpsInfo 'gameinfo.gi contains no PatronFPS lines.'
+            Write-PfpsDone 'gameinfo.gi' 'contains no PatronFPS lines'
         }
 
-        Write-PfpsStep 'Restoring video.txt values'
         if ($state -and $state.video) {
             foreach ($v in @($state.video)) {
                 $path = [string]$v.path
@@ -1172,7 +1461,7 @@ function Uninstall-Pfps {
                 }
                 $result = Restore-PfpsVideoText (Get-PfpsFileText $path) @($v.undo)
                 Set-PfpsFileText $path $result.Text
-                Write-PfpsOk "$path  ($($result.Reverted) values restored)"
+                Write-PfpsDone 'video.txt' "$($result.Reverted) values restored - $(Format-PfpsPath $path $Game)"
             }
         }
         else {
@@ -1183,7 +1472,7 @@ function Uninstall-Pfps {
 
     foreach ($f in @(Get-PfpsLightFixFiles $Game.Citadel)) {
         Remove-Item -LiteralPath $f -Force
-        Write-PfpsOk "Removed the light fix: $f"
+        Write-PfpsDone 'Light fix' "removed - $(Format-PfpsPath $f $Game)"
     }
 
     if ($state) {
@@ -1192,23 +1481,36 @@ function Uninstall-Pfps {
     }
     Write-Host ''
     Write-Host '  PatronFPS was removed.' -ForegroundColor Green
+    Write-Host ''
     Write-PfpsInfo "Backups are kept in $(Join-Path $DataDir 'backups')"
 }
 
 function Show-PfpsStatus {
-    param($Game, [string]$DataDir, $Installed)
-    Write-PfpsInfo "Game        : $($Game.Root)"
-    Write-PfpsInfo "gameinfo.gi : $($Game.GameInfo)"
-    if ($Game.VideoFiles.Count -eq 0) { Write-PfpsInfo 'video.txt   : not found (start Deadlock once)' }
-    foreach ($v in $Game.VideoFiles) { Write-PfpsInfo "video.txt   : $v" }
-    if ($Installed) {
-        Write-Host "  Installed   : preset '$($Installed.Preset)' (PatronFPS $($Installed.Version))" -ForegroundColor Green
+    param($Game, [string]$DataDir, $Installed, [bool]$Detailed, [bool]$Stale)
+    Write-PfpsRow 'Game' $Game.Root
+    if ($Stale) {
+        # Steam's file check and game updates put the original gameinfo.gi back,
+        # but they never touch video.txt.
+        Write-PfpsRow 'Installed' 'partly - gameinfo.gi was reset by Steam, video.txt still has the PatronFPS values' 'Yellow'
+        Write-PfpsRow '' 'Choose a preset to apply it again, or Uninstall to restore video.txt as well.' 'Yellow'
+    }
+    elseif ($Installed) {
+        $parts = New-Object 'System.Collections.Generic.List[string]'
+        $parts.Add($Installed.Preset.Substring(0, 1).ToUpperInvariant() + $Installed.Preset.Substring(1))
+        try { $fov = Resolve-PfpsFov $Installed.Fov; if ($fov.Aspect) { $parts.Add($fov.Label) } } catch { }
+        if (@(Get-PfpsLightFixFiles $Game.Citadel).Count -gt 0) { $parts.Add('light fix') }
+        Write-PfpsRow 'Installed' "$($parts -join ', ')  (PatronFPS $($Installed.Version))" 'Green'
     }
     else {
-        Write-PfpsInfo 'Installed   : no'
+        Write-PfpsRow 'Installed' 'no'
     }
-    foreach ($f in @(Get-PfpsLightFixFiles $Game.Citadel)) { Write-PfpsInfo "Light fix   : $f" }
-    Write-PfpsInfo "Backups     : $(Join-Path $DataDir 'backups')"
+    if ($Detailed) {
+        Write-PfpsRow 'gameinfo.gi' $Game.GameInfo
+        if ($Game.VideoFiles.Count -eq 0) { Write-PfpsRow 'video.txt' 'not found (start Deadlock once)' 'Yellow' }
+        foreach ($v in $Game.VideoFiles) { Write-PfpsRow 'video.txt' $v }
+        foreach ($f in @(Get-PfpsLightFixFiles $Game.Citadel)) { Write-PfpsRow 'Light fix' $f }
+        Write-PfpsRow 'Backups' (Join-Path $DataDir 'backups')
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -1218,20 +1520,23 @@ function Invoke-PatronFPS {
     param(
         [string]$Preset, [bool]$Uninstall, [bool]$FromBackup, [bool]$Status,
         [string]$GamePath, [string]$SteamPath, [string]$Source, [string]$Ref,
-        [bool]$Force, [string]$ScriptRoot, [bool]$NoLightFix
+        [bool]$Force, [string]$ScriptRoot, [bool]$NoLightFix, [string]$Fov
     )
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
     try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12 } catch { }
 
-    Write-Host ''
-    Write-Host "  PatronFPS $($script:PfpsVersion) - FPS presets for Deadlock" -ForegroundColor Cyan
-    Write-Host "  https://github.com/$($script:PfpsRepo)" -ForegroundColor DarkGray
+    Write-PfpsBanner
 
     $Preset = "$Preset".Trim().ToLowerInvariant()
     if ($Preset -and ($script:PfpsPresets -notcontains $Preset)) { throw "Unknown preset '$Preset'. Use one of: $($script:PfpsPresets -join ', ')." }
     if ($Preset -and $Uninstall) { throw 'Use either -Preset or -Uninstall, not both.' }
     if ($FromBackup -and -not $Uninstall) { throw '-FromBackup only works together with -Uninstall.' }
+    $fovAsked = $null
+    if ("$Fov".Trim()) {
+        if ($Uninstall -or $Status) { throw '-Fov only works when installing a preset.' }
+        $fovAsked = Resolve-PfpsFov $Fov
+    }
     $menu = -not ($Preset -or $Uninstall -or $Status)
 
     # --- where do the presets come from ---
@@ -1243,7 +1548,6 @@ function Invoke-PatronFPS {
     }
 
     # --- find the game ---
-    Write-PfpsStep 'Looking for Deadlock'
     $steam = Get-PfpsSteamPath $SteamPath
     $gameInfo = $null
     if ($GamePath) {
@@ -1269,36 +1573,55 @@ function Invoke-PatronFPS {
         VideoFiles = @(Get-PfpsVideoFiles $steam $citadel)
     }
     $dataDir = Get-PfpsDataDir
+    $state = Get-PfpsState $dataDir
     $giText = Get-PfpsFileText $gameInfo
     $installed = Get-PfpsInstalled $giText
-    Show-PfpsStatus $game $dataDir $installed
+    $stale = [bool](-not $installed -and $state -and $state.installed)
+    Show-PfpsStatus $game $dataDir $installed $Status $stale
 
     if (-not $installed -and $giText -match 'OptiLock') {
+        Write-Host ''
         Write-PfpsWarn 'This gameinfo.gi was replaced by an OptiLock config. PatronFPS will work on top of it,'
         Write-PfpsWarn 'but for a clean result restore the original first: Steam > Deadlock > Properties >'
         Write-PfpsWarn "Installed Files > 'Verify integrity of game files', then run this installer again."
     }
-    if ($Status) { return }
+    if ($Status) { Write-Host ''; return }
+
+    # The field of view chosen last time: from gameinfo.gi, or from the saved state
+    # when a game update has replaced gameinfo.gi in the meantime.
+    $fovCurrent = Resolve-PfpsFov 'default'
+    try {
+        if ($installed -and $installed.Fov) { $fovCurrent = Resolve-PfpsFov $installed.Fov }
+        elseif (-not $installed -and $state -and $state.installed -and $state.fov) { $fovCurrent = Resolve-PfpsFov ([string]$state.fov) }
+    }
+    catch { }
 
     # --- what to do ---
     $action = ''
+    $fovChoice = $fovCurrent
+    if ($fovAsked) { $fovChoice = $fovAsked }
     if ($Uninstall) { $action = 'uninstall' }
     elseif ($Preset) { $action = $Preset }
     else {
-        Write-Host ''
-        Write-Host '  [1] Normal    big FPS boost, the game still looks like Deadlock'
-        Write-Host '  [2] Extreme   maximum FPS for weak PCs - darker image, low-poly models, no decals'
-        Write-Host '  [3] Uninstall remove PatronFPS and restore your previous values'
-        Write-Host '  [Q] Quit'
-        Write-Host ''
-        switch ((Read-Host '  Your choice').Trim().ToLowerInvariant()) {
-            '1' { $action = 'normal' }
-            'normal' { $action = 'normal' }
-            '2' { $action = 'extreme' }
-            'extreme' { $action = 'extreme' }
-            '3' { $action = 'uninstall' }
-            'uninstall' { $action = 'uninstall' }
-            default { Write-PfpsInfo 'Nothing was changed.'; return }
+        $items = @(
+            @{ Key = 'normal'; Label = 'Normal'; Hint = 'big FPS boost, the game still looks like Deadlock' },
+            @{ Key = 'extreme'; Label = 'Extreme'; Hint = 'maximum FPS for weak PCs: darker image, low-poly models, no decals' },
+            @{ Key = 'uninstall'; Label = 'Uninstall'; Hint = 'remove PatronFPS and restore your previous values' },
+            @{ Key = 'quit'; Label = 'Quit'; Hint = '' }
+        )
+        $selected = 0
+        if ($installed -and $installed.Preset -eq 'extreme') { $selected = 1 }
+        if ($stale -and [string]$state.preset -eq 'extreme') { $selected = 1 }
+        $action = Read-PfpsChoice -Title 'What do you want to do?' -Items $items -Selected $selected
+        if ($action -and $action -ne 'quit' -and $action -ne 'uninstall' -and -not $fovAsked) {
+            $fovChoice = Read-PfpsFovChoice $fovCurrent (Get-PfpsScreenAspect $game.VideoFiles)
+            if (-not $fovChoice) { $action = '' }
+        }
+        if (-not $action -or $action -eq 'quit') {
+            Write-Host ''
+            Write-PfpsInfo 'Nothing was changed.'
+            Write-Host ''
+            return
         }
     }
 
@@ -1306,20 +1629,22 @@ function Invoke-PatronFPS {
         throw 'Deadlock is running. Close the game first, then run this again. Nothing was changed.'
     }
 
+    Write-Host ''
     if ($action -eq 'uninstall') { Uninstall-Pfps $game $dataDir $FromBackup }
-    else { Install-PfpsPreset $action $game $base $dataDir $NoLightFix }
+    else { Install-PfpsPreset $action $game $base $dataDir $NoLightFix $fovChoice }
     Write-Host ''
 }
 
 $pfpsFailed = $false
 try {
     Invoke-PatronFPS -Preset $Preset -Uninstall ([bool]$Uninstall) -FromBackup ([bool]$FromBackup) -Status ([bool]$Status) `
-        -GamePath $GamePath -SteamPath $SteamPath -Source $Source -Ref $Ref -Force ([bool]$Force) -ScriptRoot $PSScriptRoot -NoLightFix ([bool]$NoLightFix)
+        -GamePath $GamePath -SteamPath $SteamPath -Source $Source -Ref $Ref -Force ([bool]$Force) -ScriptRoot $PSScriptRoot `
+        -NoLightFix ([bool]$NoLightFix) -Fov $Fov
 }
 catch {
     $pfpsFailed = $true
     Write-Host ''
-    Write-Host "  [x] $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "  x  $($_.Exception.Message)" -ForegroundColor Red
     Write-Host ''
 }
 # Set an exit code when run as a script file; never call 'exit' under irm | iex,
